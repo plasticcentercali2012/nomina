@@ -174,6 +174,9 @@ export function AdminDashboardPage() {
   const [notification, setNotification] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [qzPrinterName, setQzPrinterName] = useState(() => getSavedPrinter());
   const [printingEmployeeId, setPrintingEmployeeId] = useState('');
+  const [observacionesTicket, setObservacionesTicket] = useState<Record<string, string>>({});
+  const [editingObservationEmployee, setEditingObservationEmployee] = useState<Empleado | null>(null);
+  const [observationDraft, setObservationDraft] = useState('');
   const [printerDialogOpen, setPrinterDialogOpen] = useState(false);
   const [confirmAction, setConfirmAction] = useState<null | {
     title: string;
@@ -905,6 +908,16 @@ export function AdminDashboardPage() {
       const procesosAsignadosTexto = `(${procesosAsignados.map(nombreProcesoRecibo).join(' - ')})`;
       const receipt = new EscPosReceipt();
 
+      const observacion = observacionesTicket[empleado.id]?.trim();
+      if (observacion) {
+        receipt
+          .separator()
+          .bold(true)
+          .line('OBSERVACION')
+          .bold(false)
+          .wrapped(observacion);
+      }
+
       receipt
         .align(1)
         .bold(true)
@@ -1621,6 +1634,27 @@ export function AdminDashboardPage() {
             onClose={() => setNotification(null)}
           />
         )}
+        {editingObservationEmployee && (
+          <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/80 p-4" onMouseDown={() => setEditingObservationEmployee(null)}>
+            <section role="dialog" aria-modal="true" aria-labelledby="observation-title" className="w-full max-w-lg rounded-3xl border border-slate-700 bg-slate-900 p-6 shadow-2xl" onMouseDown={(event) => event.stopPropagation()}>
+              <h2 id="observation-title" className="text-lg font-bold text-white">Observación para el comprobante</h2>
+              <p className="mt-1 text-sm text-slate-400">{editingObservationEmployee.nombre}. Esta nota solo se conserva mientras la página esté abierta y se imprime en el ticket.</p>
+              <textarea autoFocus rows={4} maxLength={300} value={observationDraft} onChange={(event) => setObservationDraft(event.target.value)} placeholder="Ejemplo: Organizar mejor los datos." className="mt-4 w-full rounded-2xl border border-slate-700 bg-slate-950 p-4 text-sm text-white placeholder:text-slate-500" />
+              <div className="mt-5 flex justify-end gap-3">
+                <button type="button" className="btn-secondary" onClick={() => setEditingObservationEmployee(null)}>Cancelar</button>
+                <button type="button" className="btn-primary" onClick={() => {
+                  setObservacionesTicket((current) => {
+                    const next = { ...current };
+                    if (observationDraft.trim()) next[editingObservationEmployee.id] = observationDraft.trim();
+                    else delete next[editingObservationEmployee.id];
+                    return next;
+                  });
+                  setEditingObservationEmployee(null);
+                }}>Guardar nota</button>
+              </div>
+            </section>
+          </div>
+        )}
         <PrinterDialog
           open={printerDialogOpen}
           onClose={() => setPrinterDialogOpen(false)}
@@ -2183,6 +2217,17 @@ export function AdminDashboardPage() {
                         {formatCurrency(resumenNomina.totalPagar)}
                       </td>
                       <td className="px-4 py-3 text-center">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingObservationEmployee(empleado);
+                            setObservationDraft(observacionesTicket[empleado.id] ?? '');
+                          }}
+                          className="mr-2 inline-flex h-10 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 px-3 text-xs font-semibold text-slate-300 transition hover:border-slate-500 hover:text-white"
+                          title="Agregar una observación temporal al comprobante"
+                        >
+                          Nota{observacionesTicket[empleado.id] ? ' ✓' : ''}
+                        </button>
                         <button
                           type="button"
                           onClick={() => void imprimirComprobanteNativo(empleado)}
