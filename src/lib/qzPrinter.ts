@@ -144,9 +144,12 @@ export class EscPosReceipt {
   private chunks: string[] = [`${ESC}@`, `${ESC}t\x02`, `${ESC}M\x00`, `${ESC}!\x00`];
 
   align(value: 0 | 1 | 2) { this.chunks.push(`${ESC}a${String.fromCharCode(value)}`); return this; }
+  /** Texto a doble alto y doble ancho (16 columnas) o tamaño normal (32 columnas). */
+  large(enabled: boolean) { this.chunks.push(`${GS}!${String.fromCharCode(enabled ? 0x11 : 0x00)}`); return this; }
   bold(enabled: boolean) { this.chunks.push(`${ESC}E${String.fromCharCode(enabled ? 1 : 0)}`); return this; }
   line(value = '') { this.chunks.push(`${safeText(value)}\n`); return this; }
-  wrapped(value: string) { wrapReceiptText(value).forEach((line) => this.line(line)); return this; }
+  /** Texto ajustado al ancho; usar width = 16 cuando está activa la letra grande. */
+  wrapped(value: string, width = 32) { wrapReceiptText(value, width).forEach((line) => this.line(line)); return this; }
   separator(char = '-') { return this.line(char.repeat(32)); }
   feed(lines = 1) { this.chunks.push('\n'.repeat(lines)); return this; }
   finish() {

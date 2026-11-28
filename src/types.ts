@@ -27,6 +27,8 @@ export interface CatalogoMaterial {
   nombre: string;
   requiere_lavado: boolean;
   requiere_aglutinado: boolean;
+  /** Falso si el material termina en aglutinado (se vende como materia prima). Ausente si la migración no está aplicada. */
+  continua_peletizado?: boolean;
 }
 
 export interface Tarifa {
@@ -126,4 +128,32 @@ export interface RegistroDiario {
   creado_por: string;
   es_ajuste_soplado?: boolean;
   material_referencia?: Material | null;
+}
+
+export type EtapaPlanta = 'recepcion' | 'peletizado' | 'extrusion';
+
+export interface MovimientoPlanta {
+  id: string;
+  fecha: string;
+  etapa: EtapaPlanta;
+  material: Material;
+  peso_kg: number;
+  observacion: string | null;
+  creado_por: string | null;
+  created_at: string;
+}
+
+export type TipoAjusteInventario = 'merma_aglutinado' | 'merma_peletizado' | 'desperdicio' | 'reproceso' | 'ajuste';
+export type InventarioPlanta = 'por_picar' | 'por_aglutinar' | 'por_peletizar' | 'desperdicio' | 'por_extruir';
+
+export interface AjusteInventario {
+  id: string;
+  fecha: string;
+  tipo: TipoAjusteInventario;
+  inventario: InventarioPlanta | null;
+  material: Material;
+  peso_kg: number;
+  motivo: string | null;
+  creado_por: string | null;
+  created_at: string;
 }

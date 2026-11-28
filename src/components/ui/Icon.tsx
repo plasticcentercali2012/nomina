@@ -4,7 +4,7 @@ export type IconName =
   | 'activity' | 'arrowUp' | 'calendar' | 'check' | 'chevronLeft' | 'chevronRight'
   | 'clock' | 'download' | 'eye' | 'file' | 'grid' | 'logout' | 'menu'
   | 'moon' | 'more' | 'plus' | 'printer' | 'search' | 'settings' | 'sparkles' | 'sun'
-  | 'users' | 'wallet' | 'weight' | 'x';
+  | 'users' | 'wallet' | 'weight' | 'x' | 'truck' | 'scissors' | 'droplet' | 'layers';
 
 const paths: Record<IconName, JSX.Element> = {
   activity: <><path d="M3 12h4l2.5-7 5 14 2.5-7h4" /></>,
@@ -32,6 +32,10 @@ const paths: Record<IconName, JSX.Element> = {
   wallet: <><path d="M3 6a2 2 0 0 1 2-2h14v16H5a2 2 0 0 1-2-2Zm0 2h16M15 13h4" /><circle cx="15" cy="13" r=".5" fill="currentColor" /></>,
   weight: <><path d="M5 9h14l2 12H3L5 9Z" /><path d="M9 9a3 3 0 0 1 6 0m-3 3v3" /></>,
   x: <><path d="m6 6 12 12M18 6 6 18" /></>,
+  truck: <><path d="M3 6h11v10H3Z" /><path d="M14 9h4l3 3v4h-7Z" /><circle cx="7" cy="17.5" r="1.8" /><circle cx="17" cy="17.5" r="1.8" /></>,
+  scissors: <><circle cx="6" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12" /></>,
+  droplet: <><path d="M12 3s6 6.4 6 11a6 6 0 0 1-12 0c0-4.6 6-11 6-11Z" /></>,
+  layers: <><path d="m12 3 9 5-9 5-9-5Z" /><path d="m3 13 9 5 9-5" /></>,
 };
 
 export function Icon({ name, ...props }: SVGProps<SVGSVGElement> & { name: IconName }) {

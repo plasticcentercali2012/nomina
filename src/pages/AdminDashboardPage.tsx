@@ -1,8 +1,8 @@
-import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabaseClient';
 import { AppHeader } from '../components/AppHeader';
-import { CatalogoMaterial, CatalogoProceso, CierreNominaSemanal, Empleado, NominaHistorica, NominaSemanal, PagoAdicional, Proceso, RegistroDiario, Tarifa, UsuarioSistema } from '../types';
+import { CatalogoMaterial, CatalogoProceso, CierreNominaSemanal, Empleado, MovimientoPlanta, NominaHistorica, NominaSemanal, PagoAdicional, Proceso, RegistroDiario, Tarifa, UsuarioSistema } from '../types';
 import { useAuth } from '../hooks/useAuth';
 import { Icon } from '../components/ui/Icon';
 import { LoadingScreen } from '../components/ui/LoadingScreen';
@@ -13,6 +13,9 @@ import { formatLocalDate, parseLocalDate } from '../lib/dateUtils';
 import { EscPosReceipt, fitColumns, getSavedPrinter, printEscPos } from '../lib/qzPrinter';
 import { empleadoSoloLavador, empleadoTieneEtapa, etapaDelProceso, procesosPrincipalesEmpleado } from '../lib/productionFlow';
 import { formatWeight, parseWeight } from '../lib/weight';
+import { ControlPlantaPanel } from '../components/ControlPlantaPanel';
+import { ETAPAS_CICLO, agruparCiclo, kilosVacios, materialContinuaPeletizado, sumarKilos } from '../lib/controlPlanta';
+import { InventarioPlantaSection } from '../components/InventarioPlantaSection';
 
 const diasSemana = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'] as const;
 const diasSemanaRecibo = ['Lunes', 'Martes', 'Miercoles', 'Jueves', 'Viernes', 'Sabado'] as const;
@@ -63,22 +66,21 @@ function formatCurrencyInput(value: string) {
   return digits ? new Intl.NumberFormat('es-CO').format(Number(digits)) : '';
 }
 
-function usaResumenTermicoPorDia(proceso: string) {
-  const nombreNormalizado = proceso
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .trim()
-    .toLowerCase();
-  return nombreNormalizado === 'lavador'
-    || nombreNormalizado === 'lavado'
-    || nombreNormalizado === 'aglutinador'
-    || nombreNormalizado === 'aglutinado'
-    || nombreNormalizado === 'servicio';
-}
-
 function esProcesoPicado(proceso: string) {
   const normalizado = proceso.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
   return normalizado.startsWith('picad');
+}
+
+function ordenProcesoResumen(proceso: string) {
+  const n = proceso.normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
+  if (n.startsWith('picad')) return 0;
+  const lavado = n.includes('lav');
+  const aglutinado = n.includes('aglut') || n.includes('aglit');
+  if (lavado && aglutinado) return 3;
+  if (lavado) return 1;
+  if (aglutinado) return 2;
+  if (n.includes('servic')) return 4;
+  return 5;
 }
 
 function nombreProcesoRecibo(proceso: string) {
@@ -90,18 +92,20 @@ function esEmpleadoDePlanta(empleado: Empleado) {
     ? empleado.procesos_asignados
     : [empleado.proceso_habitual];
 
-  return procesosEmpleado.some((proceso) => {
-    const normalizado = proceso
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .trim()
-      .toLowerCase();
-    return normalizado === 'encargada'
-      || normalizado === 'encargado'
-      || normalizado === 'extrucionador'
-      || normalizado === 'extrusionador'
-      || normalizado === 'peletizador';
-  });
+  return procesosEmpleado.some(esProcesoDePlanta);
+}
+
+function esProcesoDePlanta(proceso: string) {
+  const normalizado = proceso
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+  return normalizado === 'encargada'
+    || normalizado === 'encargado'
+    || normalizado === 'extrucionador'
+    || normalizado === 'extrusionador'
+    || normalizado === 'peletizador';
 }
 
 function esMaterialSoplado(material: CatalogoMaterial) {
@@ -159,12 +163,17 @@ export function AdminDashboardPage() {
   const [filtroPagoEmpleado, setFiltroPagoEmpleado] = useState('');
   const [pagoEditValues, setPagoEditValues] = useState<Record<string, { fecha: string; descripcion: string; valor: string; tipo: PagoAdicional['tipo']; proceso: string }>>({});
   const [loadingAction, setLoadingAction] = useState(false);
-  const [activeTab, setActiveTab] = useState<'gestion' | 'tarifas' | 'consolidado' | 'analitica'>('gestion');
+  const [activeTab, setActiveTab] = useState<'gestion' | 'tarifas' | 'consolidado' | 'analitica'>('consolidado');
   const [periodoAnalitica, setPeriodoAnalitica] = useState<'dia' | 'semana' | 'mes'>('semana');
   const [fechaAnalitica, setFechaAnalitica] = useState(formatLocalDate(new Date()));
   const [registrosAnalitica, setRegistrosAnalitica] = useState<RegistroDiario[]>([]);
   const [cargandoAnalitica, setCargandoAnalitica] = useState(false);
   const [rangoAnaliticaCargado, setRangoAnaliticaCargado] = useState('');
+  const [movimientosSemana, setMovimientosSemana] = useState<MovimientoPlanta[]>([]);
+  const [movimientosAnalitica, setMovimientosAnalitica] = useState<MovimientoPlanta[]>([]);
+  const [versionMovimientos, setVersionMovimientos] = useState(0);
+  const [controlPlantaDisponible, setControlPlantaDisponible] = useState(true);
+  const [plantaSemanaExpanded, setPlantaSemanaExpanded] = useState(false);
   const [filtroDetalleFecha, setFiltroDetalleFecha] = useState('');
   const [filtroDetalleEmpleado, setFiltroDetalleEmpleado] = useState('');
   const [filtroDetalleProceso, setFiltroDetalleProceso] = useState('');
@@ -194,10 +203,13 @@ export function AdminDashboardPage() {
   const [nuevoMaterialNombre, setNuevoMaterialNombre] = useState('');
   const [nuevoMaterialLavado, setNuevoMaterialLavado] = useState(false);
   const [nuevoMaterialAglutinado, setNuevoMaterialAglutinado] = useState(false);
+  const [nuevoMaterialContinuaPeletizado, setNuevoMaterialContinuaPeletizado] = useState(true);
   const [materialEditValues, setMaterialEditValues] = useState<Record<string, string>>({});
   const [empleadosTableExpanded, setEmpleadosTableExpanded] = useState(false);
   const [detalleAnaliticaExpanded, setDetalleAnaliticaExpanded] = useState(false);
   const [consolidadoSemanalExpanded, setConsolidadoSemanalExpanded] = useState(false);
+  const [resumenProcesoExpanded, setResumenProcesoExpanded] = useState(false);
+  const [consolidadoSort, setConsolidadoSort] = useState<{ key: string; dir: 'asc' | 'desc' } | null>(null);
   const [detalleEmpleadoExpanded, setDetalleEmpleadoExpanded] = useState(false);
   const [ingresoLibreExpanded, setIngresoLibreExpanded] = useState(false);
   const [pagosAdicionalesExpanded, setPagosAdicionalesExpanded] = useState(false);
@@ -285,7 +297,7 @@ export function AdminDashboardPage() {
         setProcesoPagoKiloEditValues(Object.fromEntries(items.map((item) => [item.nombre, item.paga_por_kilo])));
       }
     });
-    supabase.from('materiales').select('codigo,nombre,requiere_lavado,requiere_aglutinado').order('nombre').then(({ data }) => {
+    supabase.from('materiales').select('*').order('nombre').then(({ data }) => {
       if (data) {
         const items = data as CatalogoMaterial[];
         setCatalogoMateriales(items);
@@ -445,6 +457,41 @@ export function AdminDashboardPage() {
     void cargarAnalitica();
   }, [activeTab, rangoAnalitica, rangoAnaliticaCargado]);
 
+  // Movimientos de planta (camión, peletizado, extrusión). Se cargan aparte para que,
+  // si la migración aún no está aplicada, la nómina siga funcionando igual.
+  useEffect(() => {
+    if (!weekDates.length) return;
+    let cancelado = false;
+    supabase
+      .from('movimientos_planta')
+      .select('*')
+      .gte('fecha', weekDates[0])
+      .lte('fecha', weekDates[weekDates.length - 1])
+      .then(({ data, error }) => {
+        if (cancelado) return;
+        setControlPlantaDisponible(!error);
+        setMovimientosSemana(error ? [] : (data as MovimientoPlanta[]) ?? []);
+      });
+    return () => { cancelado = true; };
+  }, [weekDates, versionMovimientos]);
+
+  useEffect(() => {
+    if (activeTab !== 'analitica') return;
+    let cancelado = false;
+    supabase
+      .from('movimientos_planta')
+      .select('*')
+      .gte('fecha', rangoAnalitica.inicio)
+      .lte('fecha', rangoAnalitica.fin)
+      .order('fecha', { ascending: true })
+      .then(({ data, error }) => {
+        if (cancelado) return;
+        setControlPlantaDisponible(!error);
+        setMovimientosAnalitica(error ? [] : (data as MovimientoPlanta[]) ?? []);
+      });
+    return () => { cancelado = true; };
+  }, [activeTab, rangoAnalitica, versionMovimientos]);
+
   useEffect(() => {
     if (!empleadosActivos.some((empleado) => empleado.id === selectedEmpleadoId)) {
       setSelectedEmpleadoId(empleadosActivos[0]?.id ?? '');
@@ -496,8 +543,6 @@ export function AdminDashboardPage() {
             ...current,
             ...Object.fromEntries(items.map((item) => [item.id, item.proceso]))
           }));
-          const ajuste = items.find((item) => item.es_ajuste_soplado);
-          setAdminSopladoKg(ajuste ? Math.abs(ajuste.peso_kg ?? 0).toString() : '0');
         } else {
           notify('error', `No se pudieron cargar los registros de la fecha: ${error.message}`);
         }
@@ -536,11 +581,16 @@ export function AdminDashboardPage() {
     ),
     [adminEtapaPareada, adminRegistroEmpleadoId, empleados]
   );
+  // El soplado es único por fecha y por material (Policolor y Mono pueden tener cada uno el suyo el mismo día).
   const ajustesSopladoAdmin = useMemo(
-    () => registrosIngresoLibre.filter((item) => item.es_ajuste_soplado),
-    [registrosIngresoLibre]
+    () => registrosIngresoLibre.filter((item) => item.es_ajuste_soplado && (item.material_referencia ?? item.material) === adminRegistroMaterial),
+    [adminRegistroMaterial, registrosIngresoLibre]
   );
   const adminAjusteSopladoRegistrado = ajustesSopladoAdmin.length > 0;
+  const kilosSopladoAdminGuardado = ajustesSopladoAdmin.length ? Math.abs(ajustesSopladoAdmin[0].peso_kg ?? 0) : 0;
+  useEffect(() => {
+    setAdminSopladoKg(kilosSopladoAdminGuardado.toString());
+  }, [adminRegistroDate, adminRegistroMaterial, kilosSopladoAdminGuardado]);
 
   useEffect(() => {
     const codigos = adminMaterialesDisponibles.map((item) => item.codigo);
@@ -697,6 +747,7 @@ export function AdminDashboardPage() {
         .update({ peso_kg: -cantidad })
         .eq('fecha', adminRegistroDate)
         .eq('es_ajuste_soplado', true)
+        .eq('material_referencia', adminRegistroMaterial)
         .select()
       : await supabase
         .from('registros_diarios')
@@ -721,7 +772,7 @@ export function AdminDashboardPage() {
         }
       }
       setRegistroEditValues((current) => ({ ...current, ...Object.fromEntries(actualizados.map((item) => [item.id, item.peso_kg?.toString() ?? ''])) }));
-      notify('success', `Soplado guardado en ${cantidad.toLocaleString('es-CO')} kg para ${adminRegistroDate}.`);
+      notify('success', `Soplado de ${materialDisplayNames[adminRegistroMaterial] ?? adminRegistroMaterial} guardado en ${cantidad.toLocaleString('es-CO')} kg para ${adminRegistroDate}.`);
     } else {
       notify('error', `No se pudo actualizar el soplado: ${error?.message ?? 'error desconocido'}`);
     }
@@ -798,7 +849,7 @@ export function AdminDashboardPage() {
   }
 
   const resumenPorProcesoSemana = useMemo(
-    () => procesosPorKilo.flatMap((proceso) =>
+    () => [...procesosPorKilo].sort((a, b) => ordenProcesoResumen(a) - ordenProcesoResumen(b) || a.localeCompare(b, 'es')).flatMap((proceso) =>
       [{
         proceso,
         materiales: materiales.map((material) => {
@@ -843,6 +894,81 @@ export function AdminDashboardPage() {
     [materiales, procesosPorKilo, registros, tarifas, weekDates]
   );
 
+  const materialesSinSoplado = useMemo(
+    () => catalogoMateriales.filter((material) => !esMaterialSoplado(material)),
+    [catalogoMateriales]
+  );
+  /** La columna materiales.continua_peletizado existe (migración aplicada). */
+  const columnaContinuaPeletizado = catalogoMateriales.some((material) => material.continua_peletizado !== undefined);
+  const materialContinua = (codigo: string) => materialContinuaPeletizado(catalogoMateriales.find((material) => material.codigo === codigo));
+  const materialSeLava = (codigo: string) => catalogoMateriales.find((material) => material.codigo === codigo)?.requiere_lavado !== false;
+
+  /** Peletizado y extrusión de la semana del consolidado, por material y día. */
+  const resumenPlantaSemana = useMemo(
+    () => ([
+      { etapa: 'peletizado', label: 'Peletizado' },
+      { etapa: 'extrusion', label: 'Extrusión (vendido)' }
+    ] as const).map(({ etapa, label }) => {
+      const movimientosEtapa = movimientosSemana.filter((movimiento) => movimiento.etapa === etapa);
+      // Solo materiales que continúan a peletizado (Termo se vende al aglutinarse),
+      // más cualquier material que tenga movimientos registrados.
+      const codigos = Array.from(new Set([
+        ...materialesSinSoplado.filter(materialContinuaPeletizado).map((material) => material.codigo),
+        ...movimientosEtapa.map((movimiento) => movimiento.material)
+      ]));
+      const kilos = (material: string | null, fecha: string | null) => movimientosEtapa
+        .filter((movimiento) => (material === null || movimiento.material === material) && (fecha === null || movimiento.fecha === fecha))
+        .reduce((total, movimiento) => total + Number(movimiento.peso_kg), 0);
+      return {
+        etapa,
+        label,
+        materiales: codigos.map((material) => ({
+          material,
+          kilosPorDia: weekDates.map((fecha) => kilos(material, fecha)),
+          totalKilos: kilos(material, null)
+        })),
+        totalesPorDia: weekDates.map((fecha) => kilos(null, fecha)),
+        totalKilos: kilos(null, null)
+      };
+    }),
+    [materialesSinSoplado, movimientosSemana, weekDates]
+  );
+
+  /** Balance del ciclo completo (camión → extrusión) por material en el periodo de analítica. */
+  const balancePorMaterial = useMemo(
+    () => agruparCiclo(registrosAnalitica, movimientosAnalitica, (item) => item.material),
+    [movimientosAnalitica, registrosAnalitica]
+  );
+  const filasBalanceMaterial = useMemo(() => {
+    const codigos = Array.from(new Set([
+      ...materialesSinSoplado.map((material) => material.codigo),
+      ...Object.keys(balancePorMaterial)
+    ]));
+    return codigos
+      .map((material) => ({
+        material,
+        kilos: balancePorMaterial[material] ?? kilosVacios(),
+        continua: materialContinua(material),
+        seLava: materialSeLava(material)
+      }))
+      .filter(({ kilos }) => Object.values(kilos).some((valor) => valor !== 0));
+  },[balancePorMaterial, materialesSinSoplado, catalogoMateriales]);
+  const totalBalanceCiclo = useMemo(
+    () => sumarKilos(Object.values(balancePorMaterial)),
+    [balancePorMaterial]
+  );
+  /** Kilos aglutinados de materiales que se venden como materia prima (no siguen a peletizado). */
+  const aglutinadoMateriaPrima = useMemo(
+    () => filasBalanceMaterial.filter((fila) => !fila.continua).reduce((total, fila) => total + fila.kilos.aglutinado, 0),
+    [filasBalanceMaterial]
+  );
+  const nombresMateriaPrima = filasBalanceMaterial.filter((fila) => !fila.continua).map((fila) => materialDisplayNames[fila.material] ?? fila.material).join(', ');
+  const filasBalanceDiario = useMemo(
+    () => Object.entries(agruparCiclo(registrosAnalitica, movimientosAnalitica, (item) => item.fecha))
+      .sort(([a], [b]) => a.localeCompare(b)),
+    [movimientosAnalitica, registrosAnalitica]
+  );
+
   const resumenProcesoMaterialSemana = useMemo(
     () => resumenPorProcesoSemana.flatMap((resumen) =>
       resumen.materiales.map((item) => ({ ...item, proceso: resumen.proceso }))
@@ -884,6 +1010,32 @@ export function AdminDashboardPage() {
       .map((item) => `${item.proceso} ${materialDisplayNames[item.material]} ${formatWeight(item.peso_kg ?? 0)} kg`);
   }
 
+  /** Antes de imprimir avisa si alguna operación del empleado quedaría en $0 por falta de tarifa. */
+  function solicitarImpresionComprobante(empleado: Empleado) {
+    if (printingEmployeeId) return;
+    const procesosPagadosPorKilo = new Set(catalogoProcesos.filter((proceso) => proceso.paga_por_kilo).map((proceso) => proceso.nombre));
+    const sinTarifa = esEmpleadoDePlanta(empleado) ? [] : Array.from(new Set(
+      registros
+        .filter((item) => item.empleado_id === empleado.id && weekDates.includes(item.fecha) && procesosPagadosPorKilo.has(item.proceso))
+        .filter((item) => getTarifaRegistro(item) === 0)
+        .map((item) => {
+          const material = item.material_referencia ?? item.material;
+          return `${item.proceso} - ${item.es_ajuste_soplado ? 'Soplado ' : ''}${materialDisplayNames[material] ?? material}`;
+        })
+    ));
+    if (!sinTarifa.length) {
+      void imprimirComprobanteNativo(empleado);
+      return;
+    }
+    setConfirmAction({
+      title: 'Falta configurar tarifas',
+      description: `${empleado.nombre} tiene operaciones sin tarifa que saldrían en $0: ${sinTarifa.join(', ')}. Configúralas en "Configuración de tarifas" antes de imprimir, o imprime de todas formas.`,
+      confirmLabel: 'Imprimir de todas formas',
+      variant: 'danger',
+      run: () => imprimirComprobanteNativo(empleado)
+    });
+  }
+
   async function imprimirComprobanteNativo(empleado: Empleado) {
     if (printingEmployeeId) return;
     setPrintingEmployeeId(empleado.id);
@@ -901,103 +1053,135 @@ export function AdminDashboardPage() {
       const pagosAdicionalesEmpleado = pagosAdicionales
         .filter((pago) => pago.empleado_id === empleado.id)
         .sort((a, b) => a.created_at.localeCompare(b.created_at));
-      const totalPagar = subtotalProduccion + pagoAdicional;
       const esEmpleadoPlanta = esEmpleadoDePlanta(empleado);
       const procesosAsignados = empleado.procesos_asignados.length ? empleado.procesos_asignados : [empleado.proceso_habitual];
       const empleadoRecibePagoPorKilos = procesosAsignados.some((proceso) => procesosPagadosPorKilo.has(proceso));
       const procesosAsignadosTexto = `(${procesosAsignados.map(nombreProcesoRecibo).join(' - ')})`;
       const receipt = new EscPosReceipt();
+      // Formatos únicos para todo el comprobante.
+      const dinero = (valor: number) => `${Math.round(valor) < 0 ? '-' : ''}$ ${Math.abs(Math.round(valor)).toLocaleString('es-CO')}`;
+      const kilosTexto = (valor: number) => `${formatWeight(valor)} kg`;
+      const etiquetaMaterial = (item: RegistroDiario) => {
+        if (!item.es_ajuste_soplado) return materialDisplayNames[item.material] ?? item.material;
+        const referencia = item.material_referencia ? materialDisplayNames[item.material_referencia] ?? item.material_referencia : '';
+        return referencia ? `Soplado ${referencia}` : 'Soplado';
+      };
+      // Agrupa registros por proceso, material y tarifa; conserva los pesajes individuales.
+      const agrupar = (items: RegistroDiario[]) => {
+        const grupos = new Map<string, { proceso: string; etiqueta: string; precio: number; kilos: number; pesajes: number[] }>();
+        items.forEach((item) => {
+          const precio = getTarifaRegistro(item);
+          const etiqueta = etiquetaMaterial(item);
+          const clave = JSON.stringify([item.proceso, etiqueta, precio]);
+          const grupo = grupos.get(clave) ?? { proceso: item.proceso, etiqueta, precio, kilos: 0, pesajes: [] };
+          grupo.kilos += item.peso_kg ?? 0;
+          grupo.pesajes.push(item.peso_kg ?? 0);
+          grupos.set(clave, grupo);
+        });
+        return Array.from(grupos.values());
+      };
+      // Igual que el consolidado: la nómina fija de planta no suma producción por kilo.
+      const produccionPagada = esEmpleadoPlanta ? 0 : subtotalProduccion;
+      const totalPagarRecibo = produccionPagada + pagoAdicional;
+      const adicionales = pagosAdicionalesEmpleado.filter((pago) => pago.tipo !== 'prestamo').reduce((sum, pago) => sum + pago.valor, 0);
+      const prestamos = pagosAdicionalesEmpleado.filter((pago) => pago.tipo === 'prestamo').reduce((sum, pago) => sum + Math.abs(pago.valor), 0);
 
-      const observacion = observacionesTicket[empleado.id]?.trim();
-      if (observacion) {
-        receipt
-          .separator()
-          .bold(true)
-          .line('OBSERVACION')
-          .bold(false)
-          .wrapped(observacion);
-      }
-
+      // Encabezado
       receipt
         .align(1)
         .bold(true)
         .line('COMPROBANTE DE PAGO')
         .bold(false)
-        .wrapped(empleado.nombre)
+        .line(nominaSemanaPagada ? 'Nomina pagada y cerrada' : 'PRELIMINAR - semana sin cerrar')
+        .separator()
+        .bold(true)
+        .large(true)
+        .wrapped(empleado.nombre, 16)
+        .large(false)
+        .bold(false)
         .wrapped(procesosAsignadosTexto)
         .align(0)
         .separator()
-        .line(fitColumns('Semana', `${formatReceiptDayMonth(weekDates[0] ?? '')}-${formatReceiptDate(weekDates[weekDates.length - 1] ?? '')}`))
+        .line(fitColumns('Semana', `${formatReceiptDayMonth(weekDates[0] ?? '')} al ${formatReceiptDate(weekDates[weekDates.length - 1] ?? '')}`))
         .line(fitColumns('Emitido', formatReceiptDateTime(new Date())))
         .separator();
 
       if (!esEmpleadoPlanta && empleadoRecibePagoPorKilos) {
+        receipt.bold(true).line('PRODUCCION DIARIA').bold(false);
         weekDates.forEach((fecha, index) => {
           const items = registrosEmpleado.filter((item) => item.fecha === fecha);
+          // Día sin registros: una sola línea para ahorrar papel.
+          if (!items.length) {
+            receipt.line(fitColumns(`${diasSemanaRecibo[index]} ${formatReceiptDate(fecha)}`, 'Sin registros'));
+            return;
+          }
           const totalDiaKg = items.reduce((sum, item) => sum + (item.peso_kg ?? 0), 0);
           const totalDiaPago = items.reduce((sum, item) => sum + ((item.peso_kg ?? 0) * getTarifaRegistro(item)), 0);
-          const mostrarSoloResumen = items.some((item) => usaResumenTermicoPorDia(item.proceso));
-
-          receipt.bold(true).line(fitColumns(diasSemanaRecibo[index], formatReceiptDate(fecha))).bold(false);
-          if (!items.length) {
-            receipt.line('Sin registros');
-          } else {
-            const materialesDelDia = new Map<string, { proceso: string; material: string; tarifas: Map<number, number> }>();
-            items.filter((item) => etapaDelProceso(item.proceso) !== null).forEach((item) => {
-              const clave = JSON.stringify([item.proceso, item.material]);
-              const grupo = materialesDelDia.get(clave) ?? { proceso: item.proceso, material: item.material, tarifas: new Map<number, number>() };
-              const precio = getTarifaRegistro(item);
-              grupo.tarifas.set(precio, (grupo.tarifas.get(precio) ?? 0) + (item.peso_kg ?? 0));
-              materialesDelDia.set(clave, grupo);
-            });
-            materialesDelDia.forEach(({ proceso, material, tarifas }) => {
-              receipt.wrapped(`${nombreProcesoRecibo(proceso)} - ${materialDisplayNames[material] ?? material}:`);
-              tarifas.forEach((kilos, precio) => {
-                receipt.line(fitColumns(`${kilos.toLocaleString('es-CO')}kg X ${precio.toLocaleString('es-CO')}`, `$${Math.round(kilos * precio).toLocaleString('es-CO')}`));
-              });
-            });
-            if (!mostrarSoloResumen) {
-              items.filter((item) => etapaDelProceso(item.proceso) === null).forEach((item) => {
-                const kilos = item.peso_kg ?? 0;
-                const precio = getTarifaRegistro(item);
-                receipt
-                  .wrapped(`${nombreProcesoRecibo(item.proceso)} - ${materialDisplayNames[item.material] ?? item.material}`)
-                  .line(fitColumns(`${kilos.toLocaleString('es-CO')}kg x ${formatReceiptCurrency(precio)}`, formatReceiptCurrency(kilos * precio)));
-              });
+          receipt.separator().bold(true).line(fitColumns(diasSemanaRecibo[index], formatReceiptDate(fecha))).bold(false);
+          agrupar(items).forEach((grupo) => {
+            receipt.wrapped(`${nombreProcesoRecibo(grupo.proceso)} - ${grupo.etiqueta}`);
+            if (esProcesoPicado(grupo.proceso) && grupo.pesajes.length > 1) {
+              receipt.wrapped(`Pesajes: ${grupo.pesajes.map((peso) => formatWeight(peso)).join(' + ')}`);
             }
-          }
-          receipt
-            .bold(true)
-            .line(fitColumns(`Total día: ${totalDiaKg.toLocaleString('es-CO')}kg`, formatReceiptCurrency(totalDiaPago)))
-            .bold(false)
-            .separator();
+            receipt.line(fitColumns(`${formatWeight(grupo.kilos)}kg x ${dinero(grupo.precio)}`, dinero(grupo.kilos * grupo.precio)));
+          });
+          receipt.bold(true).line(fitColumns(`Total ${kilosTexto(totalDiaKg)}`, dinero(totalDiaPago))).bold(false);
         });
 
+        // Resumen de la semana por proceso y material.
+        receipt.separator().bold(true).line('RESUMEN DE LA SEMANA').bold(false);
+        agrupar(registrosEmpleado).forEach((grupo) => {
+          receipt
+            .wrapped(`${nombreProcesoRecibo(grupo.proceso)} - ${grupo.etiqueta}`)
+            .line(fitColumns(`${formatWeight(grupo.kilos)}kg x ${dinero(grupo.precio)}`, dinero(grupo.kilos * grupo.precio)));
+        });
         receipt
-          .line(fitColumns('Total kilos', `${totalKg.toLocaleString('es-CO')} kg`))
-          .line(fitColumns('Producción', formatReceiptCurrency(subtotalProduccion)));
+          .separator()
+          .line(fitColumns('Dias con registros', String(new Set(registrosEmpleado.map((item) => item.fecha)).size)))
+          .line(fitColumns('Total kilos', kilosTexto(totalKg)))
+          .bold(true)
+          .line(fitColumns('Produccion', dinero(subtotalProduccion)))
+          .bold(false);
+      } else {
+        receipt.line(esEmpleadoPlanta ? 'Nomina fija de planta' : 'Sin produccion por kilo');
       }
 
-      receipt.bold(true).line('ADICIONALES Y PRESTAMOS').bold(false);
+      receipt.separator().bold(true).line('ADICIONALES Y PRESTAMOS').bold(false);
       if (pagosAdicionalesEmpleado.length) {
         pagosAdicionalesEmpleado.forEach((pago) => {
+          const esPrestamo = pago.tipo === 'prestamo';
           receipt
-            .wrapped(`${pago.tipo === 'prestamo' ? 'Prestamo' : (pago.proceso ?? 'Adicional')}: ${pago.descripcion}`)
-            .line(fitColumns(pago.tipo === 'prestamo' ? 'Descuento' : 'Valor', formatReceiptCurrency(Math.abs(pago.valor))));
+            .wrapped(`${pago.fecha ? `${formatReceiptDayMonth(pago.fecha)} ` : ''}${esPrestamo ? 'Prestamo' : (pago.proceso ?? 'Adicional')}: ${pago.descripcion}`)
+            .line(fitColumns(esPrestamo ? '  Descuento' : '  Valor', dinero(esPrestamo ? -Math.abs(pago.valor) : pago.valor)));
         });
+        receipt
+          .line(fitColumns('Total adicionales', dinero(adicionales)))
+          .line(fitColumns('Total prestamos', dinero(-prestamos)));
       } else {
-        receipt.line(fitColumns('Sin conceptos', formatReceiptCurrency(0)));
+        receipt.line(fitColumns('Sin conceptos', dinero(0)));
       }
 
+      // Total destacado en letra grande.
       receipt
         .separator('=')
-        .bold(true)
-        .line(fitColumns('TOTAL A PAGAR', formatReceiptCurrency(totalPagar)))
+        .line(fitColumns('Produccion', dinero(produccionPagada)))
+        .line(fitColumns('Neto adicionales', dinero(pagoAdicional)))
         .separator('=')
-        .bold(false)
         .align(1)
-        .line('Comprobante informativo')
-        .line('de nómina');
+        .bold(true)
+        .line('TOTAL A PAGAR')
+        .large(true)
+        .line(dinero(totalPagarRecibo))
+        .large(false)
+        .bold(false)
+        .separator('=')
+        .align(0);
+
+      // Observación al final, solo si existe; si no, el comprobante termina en el total.
+      const observacion = observacionesTicket[empleado.id]?.trim();
+      if (observacion) {
+        receipt.bold(true).line('OBSERVACION').bold(false).wrapped(observacion).separator();
+      }
 
       const printer = await printEscPos(receipt.finish(), `Nómina - ${empleado.nombre}`);
       setQzPrinterName(printer);
@@ -1469,8 +1653,9 @@ export function AdminDashboardPage() {
       codigo,
       nombre,
       requiere_lavado: nuevoMaterialLavado,
-      requiere_aglutinado: nuevoMaterialAglutinado
-    }).select('codigo,nombre,requiere_lavado,requiere_aglutinado').single();
+      requiere_aglutinado: nuevoMaterialAglutinado,
+      ...(columnaContinuaPeletizado ? { continua_peletizado: nuevoMaterialContinuaPeletizado } : {})
+    }).select('*').single();
     if (!error && data) {
       setCatalogoMateriales((current) => [...current, data as CatalogoMaterial].sort((a, b) => a.nombre.localeCompare(b.nombre)));
       setMaterialEditValues((current) => ({ ...current, [codigo]: nombre }));
@@ -1478,6 +1663,7 @@ export function AdminDashboardPage() {
       setNuevoMaterialNombre('');
       setNuevoMaterialLavado(false);
       setNuevoMaterialAglutinado(false);
+      setNuevoMaterialContinuaPeletizado(true);
       notify('success', 'El material fue creado y ya está disponible en los selectores.');
     } else {
       notify('error', `No se pudo crear el material: ${error?.message ?? 'error desconocido'}`);
@@ -1499,7 +1685,8 @@ export function AdminDashboardPage() {
     const { error } = await supabase.from('materiales').update({
       nombre,
       requiere_lavado: material.requiere_lavado,
-      requiere_aglutinado: material.requiere_aglutinado
+      requiere_aglutinado: material.requiere_aglutinado,
+      ...(columnaContinuaPeletizado ? { continua_peletizado: materialContinuaPeletizado(material) } : {})
     }).eq('codigo', material.codigo);
     if (!error) {
       setCatalogoMateriales((current) => current
@@ -1574,6 +1761,83 @@ export function AdminDashboardPage() {
     );
     const pagoAdicional = getPagoAdicional(empleado.id);
     return { totalKg, subtotalProduccion, pagoAdicional, totalPagar: subtotalProduccion + pagoAdicional };
+  }
+
+  function getProcesosPagadosEmpleado(empleado: Empleado) {
+    const procesosPagadosPorKilo = new Set(catalogoProcesos.filter((proceso) => proceso.paga_por_kilo).map((proceso) => proceso.nombre));
+    const asignados = empleado.procesos_asignados.length ? empleado.procesos_asignados : [empleado.proceso_habitual];
+    // 1. Procesos por kilo con registros en la semana (lo que realmente se le está pagando).
+    const conRegistros: string[] = [];
+    registros.forEach((registro) => {
+      if (registro.empleado_id === empleado.id && weekDates.includes(registro.fecha) && procesosPagadosPorKilo.has(registro.proceso) && !conRegistros.includes(registro.proceso)) {
+        conRegistros.push(registro.proceso);
+      }
+    });
+    if (conRegistros.length) {
+      return conRegistros.sort((a, b) => ordenProcesoResumen(a) - ordenProcesoResumen(b) || a.localeCompare(b, 'es')).join(' / ');
+    }
+    // 2. Nómina fija: solo el concepto de planta (encargado, extrusionador, peletizador).
+    const dePlanta = asignados.filter(esProcesoDePlanta);
+    if (dePlanta.length) return dePlanta.join(' / ');
+    // 3. Sin registros: procesos por kilo asignados.
+    const porKilo = asignados.filter((proceso) => procesosPagadosPorKilo.has(proceso));
+    return (porKilo.length ? porKilo : asignados).filter(Boolean).join(' / ');
+  }
+
+  function toggleConsolidadoSort(key: string) {
+    setConsolidadoSort((current) => {
+      if (!current || current.key !== key) return { key, dir: 'asc' };
+      if (current.dir === 'asc') return { key, dir: 'desc' };
+      return null;
+    });
+  }
+
+  const filasConsolidado = (() => {
+    const filas = empleadosActivos.map((empleado) => {
+      const esPlanta = esEmpleadoDePlanta(empleado);
+      const dias = weekDates.map((iso) =>
+        esPlanta ? 0 : registros.filter((item) => item.empleado_id === empleado.id && item.fecha === iso).reduce((sum, item) => sum + (item.peso_kg ?? 0), 0)
+      );
+      return { empleado, esPlanta, dias, procesos: getProcesosPagadosEmpleado(empleado), resumenNomina: getResumenNominaEmpleado(empleado) };
+    });
+    if (!consolidadoSort) return filas;
+    const { key, dir } = consolidadoSort;
+    const valor = (fila: (typeof filas)[number]): string | number => {
+      if (key === 'proceso') return fila.procesos;
+      if (key === 'empleado') return fila.empleado.nombre;
+      if (key === 'totalKg') return fila.resumenNomina.totalKg;
+      if (key === 'adicionales') return fila.resumenNomina.pagoAdicional;
+      if (key === 'totalPagar') return fila.resumenNomina.totalPagar;
+      if (key.startsWith('dia-')) return fila.dias[Number(key.slice(4))] ?? 0;
+      return 0;
+    };
+    return [...filas].sort((a, b) => {
+      const va = valor(a);
+      const vb = valor(b);
+      const cmp = typeof va === 'number' && typeof vb === 'number'
+        ? va - vb
+        : String(va).localeCompare(String(vb), 'es', { sensitivity: 'base' });
+      return dir === 'asc' ? cmp : -cmp;
+    });
+  })();
+
+  function renderConsolidadoHeader(key: string, label: string, className: string) {
+    const activo = consolidadoSort?.key === key;
+    return (
+      <th className={className} aria-sort={activo ? (consolidadoSort?.dir === 'asc' ? 'ascending' : 'descending') : 'none'}>
+        <button
+          type="button"
+          onClick={() => toggleConsolidadoSort(key)}
+          className="inline-flex items-center gap-1 text-left font-semibold transition hover:text-white"
+          title="Ordenar"
+        >
+          <span>{label}</span>
+          <span className={`text-xs ${activo ? 'text-sky-300' : 'text-slate-600'}`}>
+            {activo ? (consolidadoSort?.dir === 'asc' ? '▲' : '▼') : '↕'}
+          </span>
+        </button>
+      </th>
+    );
   }
 
   function exportSemanalCsv() {
@@ -1675,12 +1939,12 @@ export function AdminDashboardPage() {
         />
         <AppHeader
           title="Dashboard de nómina"
-          subtitle="Administra tarifas, empleados y revisa el consolidado semanal."
+          subtitle="Controla el proceso de planta, la nómina, las tarifas y la analítica."
           role={profile?.rol}
           email={user?.email ?? profile?.email}
           onSignOut={handleSignOut}
         />
-      <main className={`mx-auto w-full space-y-6 px-4 py-6 sm:px-6 ${activeTab === 'consolidado' || activeTab === 'gestion' ? 'max-w-none lg:px-5' : 'max-w-[1600px] lg:px-8'}`}>
+      <main className="mx-auto w-full max-w-none space-y-6 px-4 py-6 sm:px-6 lg:px-5">
         <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
           <div><p className="eyebrow">Centro de control</p><h2 className="mt-1 text-2xl font-bold tracking-tight text-white sm:text-3xl">Resumen de nómina</h2><p className="mt-1 text-sm text-slate-400">{isGerencial ? 'Consulta consolidados y analiza la producción.' : 'Gestiona la operación, tarifas y cierres desde un solo lugar.'}</p></div>
           <div className="badge-success w-fit"><span className="h-1.5 w-1.5 rounded-full bg-emerald-400" /> Sistema operativo</div>
@@ -1688,45 +1952,30 @@ export function AdminDashboardPage() {
 
         <nav aria-label="Módulos del dashboard" className="card p-2">
           <div className={`grid gap-1 ${isGerencial ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
-            {!isGerencial && (
-            <button
-              type="button"
-              onClick={() => setActiveTab('gestion')}
-              className={`flex items-center justify-center gap-2 rounded-xl border-0 px-3 py-2.5 text-xs font-semibold transition sm:text-sm ${activeTab === 'gestion' ? 'bg-brand-500 text-white shadow-lg shadow-brand-950/30' : 'bg-transparent text-slate-400 hover:bg-slate-800/70 hover:text-white'}`}
-            >
-              <Icon name="users" className="h-4 w-4" /><span className="hidden sm:inline">Gestión de </span>empleados
-            </button>
-            )}
-            {!isGerencial && (
-            <button
-              type="button"
-              onClick={() => setActiveTab('tarifas')}
-              className={`flex items-center justify-center gap-2 rounded-xl border-0 px-3 py-2.5 text-xs font-semibold transition sm:text-sm ${activeTab === 'tarifas' ? 'bg-brand-500 text-white shadow-lg shadow-brand-950/30' : 'bg-transparent text-slate-400 hover:bg-slate-800/70 hover:text-white'}`}
-            >
-              <Icon name="wallet" className="h-4 w-4" /> Tarifas
-            </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setActiveTab('consolidado')}
-              className={`flex items-center justify-center gap-2 rounded-xl border-0 px-3 py-2.5 text-xs font-semibold transition sm:text-sm ${activeTab === 'consolidado' ? 'bg-brand-500 text-white shadow-lg shadow-brand-950/30' : 'bg-transparent text-slate-400 hover:bg-slate-800/70 hover:text-white'}`}
-            >
-              <Icon name="grid" className="h-4 w-4" /> Consolidado
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('analitica')}
-              className={`flex items-center justify-center gap-2 rounded-xl border-0 px-3 py-2.5 text-xs font-semibold transition sm:text-sm ${activeTab === 'analitica' ? 'bg-brand-500 text-white shadow-lg shadow-brand-950/30' : 'bg-transparent text-slate-400 hover:bg-slate-800/70 hover:text-white'}`}
-            >
-              <Icon name="activity" className="h-4 w-4" /> Analítica
-            </button>
+            {([
+              { key: 'consolidado', label: 'Control de proceso', icon: 'grid', soloAdmin: false },
+              { key: 'gestion', label: 'Gestión de proceso', icon: 'users', soloAdmin: true },
+              { key: 'tarifas', label: 'Configuración de tarifas', icon: 'wallet', soloAdmin: true },
+              { key: 'analitica', label: 'Analítica', icon: 'activity', soloAdmin: false }
+            ] as const).filter((tab) => !(tab.soloAdmin && isGerencial)).map((tab, index) => (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setActiveTab(tab.key)}
+                aria-current={activeTab === tab.key ? 'page' : undefined}
+                className={`flex items-center justify-center gap-2 rounded-xl border-0 px-3 py-2.5 text-xs font-semibold transition sm:text-sm ${activeTab === tab.key ? 'bg-brand-500 text-white shadow-lg shadow-brand-950/30' : 'bg-transparent text-slate-400 hover:bg-slate-800/70 hover:text-white'}`}
+              >
+                <Icon name={tab.icon} className="h-4 w-4 shrink-0" />
+                <span className="truncate"><span className="hidden lg:inline">{index + 1}. </span>{tab.label}</span>
+              </button>
+            ))}
           </div>
         </nav>
 
         {!isGerencial && activeTab === 'gestion' && (
           <section className="rounded-3xl border border-slate-800 bg-slate-900/95 p-6 shadow-lg shadow-slate-950/20">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div><h2 className="text-2xl font-semibold">Gestión de empleados</h2><p className="mt-1 text-sm text-slate-400">{empleados.length} empleados registrados</p></div>
+              <div><h2 className="text-2xl font-semibold text-white">Gestión de empleados</h2><p className="mt-1 text-sm text-slate-400">{empleados.length} empleados registrados</p></div>
               <button type="button" className="btn-secondary" aria-expanded={empleadosTableExpanded} aria-controls="tabla-gestion-empleados" onClick={() => setEmpleadosTableExpanded((current) => !current)}>
                 <Icon name="chevronRight" className={`h-4 w-4 transition-transform ${empleadosTableExpanded ? 'rotate-90' : ''}`} />
                 {empleadosTableExpanded ? 'Ocultar empleados' : 'Mostrar empleados'}
@@ -1784,14 +2033,14 @@ export function AdminDashboardPage() {
                           type="button"
                           onClick={() => handleActualizarEmpleado(empleado)}
                           disabled={loadingAction}
-                          className="rounded-2xl bg-sky-500 px-3 py-2 text-white transition hover:bg-sky-400 disabled:opacity-60"
+                          className="btn-primary btn-sm"
                         >
                           Guardar
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmAction({ title: 'Eliminar empleado', description: `Se eliminará a ${empleado.nombre} y todos sus registros asociados. Esta acción no se puede deshacer.`, run: () => handleEliminarEmpleado(empleado.id) })}
-                          className="rounded-2xl bg-rose-500 px-3 py-2 text-white transition hover:bg-rose-400"
+                          className="btn-danger btn-sm"
                         >
                           Eliminar
                         </button>
@@ -1804,7 +2053,7 @@ export function AdminDashboardPage() {
             </div>}
 
             <div className="mt-8 rounded-3xl border border-slate-800 bg-slate-950/70 p-6">
-              <h3 className="text-xl font-semibold">Agregar nuevo empleado</h3>
+              <h3 className="text-xl font-semibold text-white">Agregar nuevo empleado</h3>
               <form onSubmit={handleCrearEmpleado} className="mt-4 grid gap-4 sm:grid-cols-2">
                 <label className="space-y-2">
                   <span className="text-sm text-slate-300">Nombre</span>
@@ -1835,7 +2084,7 @@ export function AdminDashboardPage() {
                 <div className="sm:col-span-2">
                   <button
                     type="submit"
-                    className="w-full rounded-2xl bg-emerald-500 px-4 py-3 font-semibold text-slate-950 transition hover:bg-emerald-400"
+                    className="btn-primary w-full"
                   >
                     Añadir empleado
                   </button>
@@ -1881,10 +2130,10 @@ export function AdminDashboardPage() {
                           <input type="checkbox" checked={procesoPagoKiloEditValues[proceso.nombre] ?? proceso.paga_por_kilo} onChange={(event) => setProcesoPagoKiloEditValues((current) => ({ ...current, [proceso.nombre]: event.target.checked }))} />
                           Pago por kilos
                         </label>
-                        <button type="button" onClick={() => handleActualizarProceso(proceso.nombre)} className="rounded-xl bg-sky-500 px-3 py-2 text-sm text-white">
+                        <button type="button" onClick={() => handleActualizarProceso(proceso.nombre)} className="btn-primary btn-sm">
                           Guardar
                         </button>
-                        <button type="button" onClick={() => setConfirmAction({ title: 'Eliminar proceso', description: `Se eliminará el proceso “${proceso.nombre}”. Solo será posible si no está asignado a empleados, tarifas o registros.`, run: () => handleEliminarProceso(proceso.nombre) })} className="rounded-xl bg-rose-500 px-3 py-2 text-sm text-white">
+                        <button type="button" onClick={() => setConfirmAction({ title: 'Eliminar proceso', description: `Se eliminará el proceso “${proceso.nombre}”. Solo será posible si no está asignado a empleados, tarifas o registros.`, run: () => handleEliminarProceso(proceso.nombre) })} className="btn-danger btn-sm">
                           Eliminar
                         </button>
                       </div>
@@ -1922,6 +2171,12 @@ export function AdminDashboardPage() {
                       <input type="checkbox" checked={nuevoMaterialAglutinado} onChange={(event) => setNuevoMaterialAglutinado(event.target.checked)} className="h-4 w-4" />
                       Aglutinado
                     </label>
+                    {columnaContinuaPeletizado && (
+                      <label className="flex min-h-11 items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/70 px-3 text-sm text-slate-300" title="Desmárcalo si el material se vende como materia prima después del aglutinado (ej. Termo).">
+                        <input type="checkbox" checked={nuevoMaterialContinuaPeletizado} onChange={(event) => setNuevoMaterialContinuaPeletizado(event.target.checked)} className="h-4 w-4" />
+                        Continúa a peletizado
+                      </label>
+                    )}
                     <button type="submit" disabled={loadingAction} className="btn-primary">
                       <Icon name="plus" className="h-4 w-4" /> Agregar
                     </button>
@@ -1956,10 +2211,21 @@ export function AdminDashboardPage() {
                           />
                           Aglutinado
                         </label>
-                        <button type="button" onClick={() => handleActualizarMaterial(material)} className="rounded-xl bg-sky-500 px-3 py-2 text-sm text-white">
+                        {columnaContinuaPeletizado && (
+                          <label className="flex min-h-10 items-center gap-2 rounded-xl bg-slate-900/70 px-3 text-sm text-slate-300" title="Desmárcalo si el material se vende como materia prima después del aglutinado (ej. Termo).">
+                            <input
+                              type="checkbox"
+                              checked={materialContinuaPeletizado(material)}
+                              onChange={(event) => setCatalogoMateriales((current) => current.map((item) => item.codigo === material.codigo ? { ...item, continua_peletizado: event.target.checked } : item))}
+                              className="h-4 w-4"
+                            />
+                            Continúa a peletizado
+                          </label>
+                        )}
+                        <button type="button" onClick={() => handleActualizarMaterial(material)} className="btn-primary btn-sm">
                           Guardar
                         </button>
-                        <button type="button" onClick={() => setConfirmAction({ title: 'Eliminar material', description: `Se eliminará el material “${materialDisplayNames[material.codigo] ?? material.codigo}”. Solo será posible si no está en uso.`, run: () => handleEliminarMaterial(material.codigo) })} className="rounded-xl bg-rose-500 px-3 py-2 text-sm text-white">
+                        <button type="button" onClick={() => setConfirmAction({ title: 'Eliminar material', description: `Se eliminará el material “${materialDisplayNames[material.codigo] ?? material.codigo}”. Solo será posible si no está en uso.`, run: () => handleEliminarMaterial(material.codigo) })} className="btn-danger btn-sm">
                           Eliminar
                         </button>
                       </div>
@@ -1975,15 +2241,15 @@ export function AdminDashboardPage() {
           <section className="space-y-4">
             <div className="card flex items-center justify-between gap-4 p-6 flex-wrap">
               <div>
-                <h2 className="text-2xl font-semibold">Tarifas por proceso</h2>
+                <h2 className="text-2xl font-semibold text-white">Tarifas por proceso</h2>
                 <p className="mt-2 text-slate-400">Administra precios, procesos y materiales en bloques independientes.</p>
               </div>
               <button
                 type="button"
                 onClick={() => setActiveTab('consolidado')}
-                className="rounded-2xl bg-slate-950 px-4 py-3 text-sm font-semibold text-slate-100 transition hover:bg-slate-900"
+                className="btn-secondary"
               >
-                Ver consolidado
+                Ir a Control de proceso
               </button>
             </div>
 
@@ -2054,14 +2320,14 @@ export function AdminDashboardPage() {
                           type="button"
                           onClick={() => handleActualizarTarifa(tarifa.id, tarifa.precio_unidad)}
                           disabled={loadingAction}
-                          className="rounded-2xl bg-sky-500 px-3 py-2 text-white transition hover:bg-sky-400 disabled:opacity-60"
+                          className="btn-primary btn-sm"
                         >
                           Guardar
                         </button>
                         <button
                           type="button"
                           onClick={() => handleEliminarTarifa(tarifa.id)}
-                          className="rounded-2xl bg-rose-500 px-3 py-2 text-white transition hover:bg-rose-400"
+                          className="btn-danger btn-sm"
                         >
                           Eliminar
                         </button>
@@ -2123,7 +2389,7 @@ export function AdminDashboardPage() {
                   <button
                     type="submit"
                     disabled={loadingAction}
-                    className="w-full rounded-2xl bg-emerald-500 px-4 py-3 font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
+                    className="btn-primary w-full"
                   >
                     Crear tarifa
                   </button>
@@ -2140,7 +2406,7 @@ export function AdminDashboardPage() {
             <div className="p-5 sm:p-6">
             <div className="flex items-center justify-between gap-4 flex-wrap">
               <div>
-                <h2 className="text-2xl font-semibold">Consolidado semanal</h2>
+                <h2 className="text-2xl font-semibold text-white">Consolidado semanal</h2>
                 <p className="mt-2 text-slate-400">Revisa el total de kilos por empleado en la semana.</p>
                 <button type="button" className="btn-secondary mt-4" aria-expanded={consolidadoSemanalExpanded} onClick={() => setConsolidadoSemanalExpanded((value) => !value)}>
                   <Icon name="chevronRight" className={`h-4 w-4 transition-transform ${consolidadoSemanalExpanded ? 'rotate-90' : ''}`} />
@@ -2153,13 +2419,13 @@ export function AdminDashboardPage() {
                   type="date"
                   value={semanaInicio}
                   onChange={(event) => handleSemanaChange(event.target.value)}
-                  className="rounded-2xl bg-slate-950 px-4 py-3"
+                  className="field w-auto"
                 />
                 {cargandoSemana && <span className="text-xs font-medium text-sky-300">Cargando semana...</span>}
                 <button
                   type="button"
                   onClick={exportSemanalCsv}
-                  className="rounded-2xl bg-emerald-500 px-4 py-3 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400"
+                  className="btn-secondary"
                 >
                   Exportar CSV semanal
                 </button>
@@ -2176,28 +2442,25 @@ export function AdminDashboardPage() {
             </div>
             </div>
             <div className={`${consolidadoSemanalExpanded ? 'block' : 'hidden'} overflow-x-auto border-t border-slate-800`}>
-            <table className="w-full min-w-[1400px] table-fixed border-collapse text-left text-sm">
+            <table className="w-full min-w-[1550px] table-fixed border-collapse text-left text-sm">
               <thead>
                 <tr className="border-b border-slate-800 text-slate-300">
-                  <th className="w-[100px] whitespace-normal px-3 py-3">Empleado</th>
+                  {renderConsolidadoHeader('proceso', 'Proceso', 'w-[130px] whitespace-normal px-3 py-3')}
+                  {renderConsolidadoHeader('empleado', 'Empleado', 'w-[130px] whitespace-normal px-3 py-3')}
                   {diasSemana.map((dia, index) => (
-                    <th key={dia} className="whitespace-normal px-3 py-3">{dia} ({weekDates[index]})</th>
+                    <Fragment key={dia}>{renderConsolidadoHeader(`dia-${index}`, `${dia} (${weekDates[index]})`, 'whitespace-normal px-3 py-3')}</Fragment>
                   ))}
-                  <th className="w-[85px] whitespace-normal px-3 py-3">Total kg</th>
-                  <th className="w-[155px] whitespace-normal px-3 py-3">Adicionales / préstamos</th>
-                  <th className="w-[125px] whitespace-normal px-3 py-3">Total a pagar</th>
-                  <th className="w-[70px] whitespace-normal px-3 py-3 text-center">Acción</th>
+                  {renderConsolidadoHeader('totalKg', 'Total kg', 'w-[95px] whitespace-normal px-3 py-3')}
+                  {renderConsolidadoHeader('adicionales', 'Adicionales / préstamos', 'w-[160px] whitespace-normal px-3 py-3')}
+                  {renderConsolidadoHeader('totalPagar', 'Total a pagar', 'w-[130px] whitespace-normal px-3 py-3')}
+                  <th className="w-[130px] whitespace-normal px-3 py-3 text-center">Acción</th>
                 </tr>
               </thead>
               <tbody>
-                {empleadosActivos.map((empleado) => {
-                  const esPlanta = esEmpleadoDePlanta(empleado);
-                  const dias = weekDates.map((iso) =>
-                    esPlanta ? 0 : registros.filter((item) => item.empleado_id === empleado.id && item.fecha === iso).reduce((sum, item) => sum + (item.peso_kg ?? 0), 0)
-                  );
-                  const resumenNomina = getResumenNominaEmpleado(empleado);
+                {filasConsolidado.map(({ empleado, esPlanta, dias, procesos, resumenNomina }) => {
                   return (
                     <tr key={empleado.id} className="border-b border-slate-800 hover:bg-slate-950/60">
+                      <td className="px-4 py-3 text-slate-300">{procesos || '—'}</td>
                       <td className="px-4 py-3">{empleado.nombre}</td>
                       {dias.map((valor, index) => {
                     const detalles = getDetallesDelDia(empleado.id, weekDates[index]);
@@ -2216,21 +2479,22 @@ export function AdminDashboardPage() {
                       <td className="px-4 py-3 font-semibold text-emerald-300">
                         {formatCurrency(resumenNomina.totalPagar)}
                       </td>
-                      <td className="px-4 py-3 text-center">
+                      <td className="px-3 py-3">
+                        <div className="flex flex-nowrap items-center justify-center gap-2">
                         <button
                           type="button"
                           onClick={() => {
                             setEditingObservationEmployee(empleado);
                             setObservationDraft(observacionesTicket[empleado.id] ?? '');
                           }}
-                          className="mr-2 inline-flex h-10 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 px-3 text-xs font-semibold text-slate-300 transition hover:border-slate-500 hover:text-white"
+                          className="inline-flex h-10 shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 px-3 text-xs font-semibold text-slate-300 transition hover:border-slate-500 hover:text-white"
                           title="Agregar una observación temporal al comprobante"
                         >
                           Nota{observacionesTicket[empleado.id] ? ' ✓' : ''}
                         </button>
                         <button
                           type="button"
-                          onClick={() => void imprimirComprobanteNativo(empleado)}
+                          onClick={() => solicitarImpresionComprobante(empleado)}
                           disabled={Boolean(printingEmployeeId)}
                           className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-sky-500/30 bg-sky-500/10 text-sky-300 transition hover:border-sky-400/60 hover:bg-sky-500/20 hover:text-sky-200"
                           title={`Imprimir comprobante de ${empleado.nombre}`}
@@ -2240,11 +2504,13 @@ export function AdminDashboardPage() {
                             ? <span className="h-4 w-4 animate-spin rounded-full border-2 border-sky-300/30 border-t-sky-300" />
                             : <Icon name="printer" className="h-5 w-5" />}
                         </button>
+                        </div>
                       </td>
                     </tr>
                   );
                 })}
                 <tr className="border-t-2 border-slate-600 bg-slate-800/80">
+                  <td className="px-4 py-4" />
                   <td className="px-4 py-4 text-xs font-bold uppercase tracking-wide text-white">Total general</td>
                   {weekDates.map((fecha) => <td key={`general-${fecha}`} className="px-4 py-4" />)}
                   <td className="px-4 py-4" />
@@ -2309,462 +2575,598 @@ export function AdminDashboardPage() {
               </tfoot>
             </table>
           </div>
-          <div className={`${consolidadoSemanalExpanded ? 'block' : 'hidden'} space-y-3 border-t border-slate-800 bg-slate-950/30 p-4 sm:p-6`}>
-            <div>
-              <h3 className="text-lg font-semibold text-white">Resumen diario por proceso</h3>
-              <p className="mt-1 text-xs text-slate-500">Los totales permanecen visibles cuando una subtabla está contraída.</p>
+          </div>
+
+          <div className="card overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-4 p-5 sm:p-6">
+              <div>
+                <p className="eyebrow">Nómina por kilo</p>
+                <h3 className="mt-1 text-xl font-semibold text-white">Resumen diario por proceso</h3>
+                <p className="mt-1 text-sm text-slate-400">Kilos y valor a pagar por material y día de la semana.</p>
+              </div>
+              <button type="button" className="btn-secondary" aria-expanded={resumenProcesoExpanded} onClick={() => setResumenProcesoExpanded((value) => !value)}>
+                <Icon name="chevronRight" className={`h-4 w-4 transition-transform ${resumenProcesoExpanded ? 'rotate-90' : ''}`} />
+                {resumenProcesoExpanded ? 'Ocultar' : 'Mostrar'}
+              </button>
             </div>
-            {resumenPorProcesoSemana.map((resumen) => (
-              <details key={resumen.proceso} className="group overflow-hidden rounded-2xl border border-slate-700 bg-slate-900/80">
-                <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 p-4">
-                  <div className="flex items-center gap-3">
-                    <Icon name="chevronRight" className="h-5 w-5 text-slate-400 transition-transform group-open:rotate-90" />
-                    <span className="font-semibold text-white">{resumen.proceso}</span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-4 text-xs">
-                    <span className="text-slate-400">Total proceso: <strong className="text-sky-300">{formatWeight(resumen.totalKilos)} kg</strong></span>
-                    <span className="text-slate-400">Total a pagar: <strong className="text-emerald-300">{formatCurrency(resumen.totalPagar)}</strong></span>
-                  </div>
-                </summary>
-                <div className="overflow-x-auto border-t border-slate-700">
-                  <table className="min-w-[1050px] border-collapse text-left text-xs">
+            {resumenProcesoExpanded && (() => {
+              // Picado, Lavado y Aglutinado van en tarjetas; el resto (Lavado y aglutinado, Servicio…) en bloques plegables.
+              const principales = resumenPorProcesoSemana.filter((resumen) => ordenProcesoResumen(resumen.proceso) <= 2);
+              const otros = resumenPorProcesoSemana.filter((resumen) => ordenProcesoResumen(resumen.proceso) > 2);
+              const tabla = (resumen: (typeof resumenPorProcesoSemana)[number], compacta: boolean) => {
+                const celda = compacta ? 'px-2 py-2' : 'px-4 py-3';
+                return (
+                  <table className={`w-full border-collapse text-left text-xs ${compacta ? 'min-w-[620px]' : 'min-w-[1050px]'}`}>
                     <thead>
-                      <tr>
-                        <th className="px-4 py-3">Material</th>
-                        {diasSemana.map((dia) => <th key={`${resumen.proceso}-${dia}`} className="px-4 py-3">{dia}</th>)}
-                        <th className="px-4 py-3">Total kg</th>
-                        <th className="px-4 py-3">Total a pagar</th>
+                      <tr className="bg-slate-950/70 text-slate-400">
+                        <th className={celda}>Material</th>
+                        {diasSemana.map((dia, index) => (
+                          <th key={`${resumen.proceso}-${dia}`} className={celda}>
+                            {compacta
+                              ? <>{dia.slice(0, 3)}<span className="block font-normal text-slate-500">{formatReceiptDayMonth(weekDates[index] ?? '')}</span></>
+                              : `${dia} (${weekDates[index]})`}
+                          </th>
+                        ))}
+                        <th className={celda}>Total kg</th>
+                        <th className={celda}>Total a pagar</th>
                       </tr>
                     </thead>
                     <tbody>
                       {resumen.materiales.map((item) => (
                         <tr key={`${resumen.proceso}-${item.material}`} className="border-t border-slate-800">
-                          <td className="px-4 py-3 font-medium text-slate-200">{materialDisplayNames[item.material] ?? item.material}</td>
+                          <td className={`${celda} font-medium text-slate-200`}>{materialDisplayNames[item.material] ?? item.material}</td>
                           {item.kilosPorDia.map((kilos, index) => (
-                            <td key={`${resumen.proceso}-${item.material}-${weekDates[index]}`} className={kilos ? 'px-4 py-3 font-semibold text-white' : 'px-4 py-3 text-slate-500'}>
-                              {formatWeight(kilos)} kg
+                            <td key={`${resumen.proceso}-${item.material}-${weekDates[index]}`} className={`${celda} ${kilos ? 'font-semibold text-white' : 'text-slate-500'}`}>
+                              {formatWeight(kilos)}{compacta ? '' : ' kg'}
                             </td>
                           ))}
-                          <td className="px-4 py-3 font-semibold text-sky-300">{formatWeight(item.totalKilos)} kg</td>
-                          <td className="px-4 py-3 font-semibold text-emerald-300">{formatCurrency(item.totalPagar)}</td>
+                          <td className={`${celda} font-semibold text-sky-300`}>{formatWeight(item.totalKilos)} kg</td>
+                          <td className={`${celda} font-semibold text-emerald-300`}>{formatCurrency(item.totalPagar)}</td>
                         </tr>
                       ))}
                     </tbody>
                     <tfoot>
                       <tr className="border-t-2 border-slate-600 bg-slate-800/80">
-                        <td className="px-4 py-3 font-bold uppercase text-white">Total {resumen.proceso}</td>
+                        <td className={`${celda} font-bold uppercase text-white`}>Total</td>
                         {resumen.totalesPorDia.map((kilos, index) => (
-                          <td key={`${resumen.proceso}-total-${weekDates[index]}`} className="px-4 py-3 font-bold text-white">{formatWeight(kilos)} kg</td>
+                          <td key={`${resumen.proceso}-total-${weekDates[index]}`} className={`${celda} font-bold text-white`}>{formatWeight(kilos)}{compacta ? '' : ' kg'}</td>
                         ))}
-                        <td className="px-4 py-3 font-bold text-sky-300">{formatWeight(resumen.totalKilos)} kg</td>
-                        <td className="px-4 py-3 font-bold text-emerald-300">{formatCurrency(resumen.totalPagar)}</td>
+                        <td className={`${celda} font-bold text-sky-300`}>{formatWeight(resumen.totalKilos)} kg</td>
+                        <td className={`${celda} font-bold text-emerald-300`}>{formatCurrency(resumen.totalPagar)}</td>
                       </tr>
                     </tfoot>
                   </table>
-                </div>
-              </details>
-            ))}
-          </div>
-          </div>
-
-          <div className="card p-5 sm:p-6">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <h3 className="text-xl font-semibold">Detalle por empleado</h3>
-                <p className="mt-2 text-sm text-slate-400">Selecciona empleado y día de la semana para ver todos los registros exactos tal como se ingresaron.</p>
-              </div>
-              <button type="button" className="btn-secondary" aria-expanded={detalleEmpleadoExpanded} onClick={() => setDetalleEmpleadoExpanded((value) => !value)}>
-                <Icon name="chevronRight" className={`h-4 w-4 transition-transform ${detalleEmpleadoExpanded ? 'rotate-90' : ''}`} />
-                {detalleEmpleadoExpanded ? 'Ocultar' : 'Mostrar'}
-              </button>
-            </div>
-
-            <div className={detalleEmpleadoExpanded ? 'block' : 'hidden'}>
-            <div className="mt-6 grid gap-4 lg:grid-cols-2">
-              <label className="space-y-2">
-                <span className="text-sm text-slate-300">Empleado</span>
-                <select
-                  value={selectedEmpleadoId}
-                  onChange={(event) => setSelectedEmpleadoId(event.target.value)}
-                  className="w-full rounded-2xl bg-slate-900 px-4 py-3"
-                >
-                  {empleadosActivos.map((empleado) => (
-                    <option key={empleado.id} value={empleado.id}>{empleado.nombre}</option>
+                );
+              };
+              return (
+                <div className="space-y-4 border-t border-slate-800 bg-slate-950/30 p-4 sm:p-6">
+                  {principales.length > 0 && (
+                    <div className="grid items-start gap-4 xl:grid-cols-3">
+                      {principales.map((resumen) => (
+                        <div key={resumen.proceso} className="min-w-0 overflow-hidden rounded-2xl border border-slate-700 bg-slate-900/80">
+                          <div className="flex flex-wrap items-center justify-between gap-2 p-4">
+                            <span className="font-semibold text-white">{resumen.proceso}</span>
+                            <div className="flex flex-wrap items-center gap-3 text-xs">
+                              <span className="text-slate-400"><strong className="text-sky-300">{formatWeight(resumen.totalKilos)} kg</strong></span>
+                              <span className="text-slate-400"><strong className="text-emerald-300">{formatCurrency(resumen.totalPagar)}</strong></span>
+                            </div>
+                          </div>
+                          <div className="overflow-x-auto border-t border-slate-700">{tabla(resumen, true)}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {otros.map((resumen) => (
+                    <details key={resumen.proceso} className="group overflow-hidden rounded-2xl border border-slate-700 bg-slate-900/80">
+                      <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 p-4">
+                        <div className="flex items-center gap-3">
+                          <Icon name="chevronRight" className="h-5 w-5 text-slate-400 transition-transform group-open:rotate-90" />
+                          <span className="font-semibold text-white">{resumen.proceso}</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-4 text-xs">
+                          <span className="text-slate-400">Total proceso: <strong className="text-sky-300">{formatWeight(resumen.totalKilos)} kg</strong></span>
+                          <span className="text-slate-400">Total a pagar: <strong className="text-emerald-300">{formatCurrency(resumen.totalPagar)}</strong></span>
+                        </div>
+                      </summary>
+                      <div className="overflow-x-auto border-t border-slate-700">{tabla(resumen, false)}</div>
+                    </details>
                   ))}
-                </select>
-              </label>
-              <label className="space-y-2">
-                <span className="text-sm text-slate-300">Fecha</span>
-                <input
-                  type="date"
-                  value={selectedWeekDate}
-                  min={weekDates[0]}
-                  max={weekDates[weekDates.length - 1]}
-                  onChange={(event) => setSelectedWeekDate(event.target.value)}
-                  className="w-full rounded-2xl bg-slate-900 px-4 py-3 text-slate-100"
-                />
-              </label>
-            </div>
+                  {resumenPorProcesoSemana.length === 0 && <p className="py-6 text-center text-sm text-slate-500">No hay procesos pagados por kilo.</p>}
+                </div>
+              );
+            })()}
+          </div>
 
-            <div className="mt-6 grid gap-4 lg:grid-cols-4 text-sm text-slate-300">
-              <div className="rounded-3xl bg-slate-900/95 p-4">
-                <p className="text-slate-500">Empleado</p>
-                <p className="mt-2 font-semibold text-white">{selectedEmpleadoName || 'Sin empleado'}</p>
+          <div className={`grid items-start gap-6 ${isAdmin ? 'xl:grid-cols-2' : ''}`}>
+            {isAdmin && (
+              <ControlPlantaPanel
+                materiales={materialesSinSoplado}
+                fecha={weekDates.includes(formatLocalDate(new Date())) ? formatLocalDate(new Date()) : weekDates[0] ?? formatLocalDate(new Date())}
+                fechaEditable
+                usuarioId={profile?.id ?? null}
+                onMensaje={notify}
+                onCambio={() => {
+                  setVersionMovimientos((version) => version + 1);
+                }}
+              />
+            )}
+            <div className="card min-w-0 overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-4 p-5 sm:p-6">
+                <div>
+                  <p className="eyebrow">Control de planta</p>
+                  <h3 className="mt-1 text-xl font-semibold text-white">Peletizado y extrusión de la semana</h3>
+                  <p className="mt-1 text-sm text-slate-400">Kilos diarios por material. No afectan la nómina.</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  {resumenPlantaSemana.map((resumen) => (
+                    <span key={resumen.etapa} className="badge bg-sky-500/10 text-sky-300 ring-sky-500/20">{resumen.label}: {formatWeight(resumen.totalKilos)} kg</span>
+                  ))}
+                  <button type="button" className="btn-secondary" aria-expanded={plantaSemanaExpanded} onClick={() => setPlantaSemanaExpanded((value) => !value)}>
+                    <Icon name="chevronRight" className={`h-4 w-4 transition-transform ${plantaSemanaExpanded ? 'rotate-90' : ''}`} />
+                    {plantaSemanaExpanded ? 'Ocultar' : 'Mostrar'}
+                  </button>
+                </div>
               </div>
-              <div className="rounded-3xl bg-slate-900/95 p-4">
-                <p className="text-slate-500">Fecha seleccionada</p>
-                <p className="mt-2 font-semibold text-white">{selectedWeekDate || 'Sin fecha'}</p>
-              </div>
-              <div className="rounded-3xl bg-slate-900/95 p-4">
-                <p className="text-slate-500">Día</p>
-                <p className="mt-2 font-semibold text-white">{weekDates.includes(selectedWeekDate) ? diasSemana[weekDates.indexOf(selectedWeekDate)] : '-'}</p>
-              </div>
-              <div className="rounded-3xl bg-slate-900/95 p-4">
-                <p className="text-slate-500">Registros</p>
-                <p className="mt-2 font-semibold text-white">{registrosPorEmpleadoYDia.length}</p>
-              </div>
-            </div>
-
-            <div className="responsive-table mt-6 overflow-x-auto">
-              {registrosPorEmpleadoYDia.length === 0 ? (
-                <p className="rounded-3xl border border-slate-800 bg-slate-900/95 p-4 text-sm text-slate-400">No hay registros para este empleado y día.</p>
+              {!plantaSemanaExpanded ? null : !controlPlantaDisponible ? (
+                <p className="border-t border-slate-800 p-5 text-sm text-amber-300">Aplica la migración <code className="rounded bg-slate-800 px-1">20261128120000_movimientos_planta.sql</code> en Supabase para ver esta sección.</p>
               ) : (
-                <table className="w-full border-collapse text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-800 text-slate-300">
-                      <th className="px-4 py-3">Proceso</th>
-                      <th className="px-4 py-3">Material</th>
-                      <th className="px-4 py-3">Kilos</th>
-                      <th className="px-4 py-3">Cantidad</th>
-                      <th className="px-4 py-3">Creado por</th>
-                      {isAdmin && <th className="px-4 py-3">Acciones</th>}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {registrosPorEmpleadoYDia.map((registro) => (
-                      <tr key={registro.id} className="border-b border-slate-800 hover:bg-slate-950/60">
-                        <td className="px-4 py-3">
-                          {isAdmin ? (
-                            <select
-                              value={registroProcesoEditValues[registro.id] ?? registro.proceso}
-                              onChange={(event) => setRegistroProcesoEditValues((current) => ({
-                                ...current,
-                                [registro.id]: event.target.value as Proceso
-                              }))}
-                              className="min-w-36 rounded-xl bg-slate-950 px-3 py-2"
-                            >
-                              {procesos.map((procesoItem) => (
-                                <option key={procesoItem} value={procesoItem}>{procesoItem}</option>
+                <div className="space-y-3 border-t border-slate-800 bg-slate-950/30 p-4 sm:p-6">
+                  {resumenPlantaSemana.map((resumen) => (
+                    <details key={resumen.etapa} className="group overflow-hidden rounded-2xl border border-slate-700 bg-slate-900/80">
+                      <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-3 p-4">
+                        <div className="flex items-center gap-3">
+                          <Icon name="chevronRight" className="h-4 w-4 text-slate-400 transition-transform group-open:rotate-90" />
+                          <span className="font-semibold text-white">{resumen.label}</span>
+                        </div>
+                        <span className="font-bold text-sky-300">{formatWeight(resumen.totalKilos)} kg</span>
+                      </summary>
+                      <div className="overflow-x-auto border-t border-slate-800">
+                        <table className="min-w-[1050px] w-full border-collapse text-left text-xs">
+                          <thead>
+                            <tr className="bg-slate-950/70 text-slate-400">
+                              <th className="px-4 py-3">Material</th>
+                              {diasSemana.map((dia, index) => <th key={`${resumen.etapa}-${dia}`} className="px-4 py-3">{dia} ({weekDates[index]})</th>)}
+                              <th className="px-4 py-3">Total kg</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {resumen.materiales.map((item) => (
+                              <tr key={`${resumen.etapa}-${item.material}`} className="border-t border-slate-800">
+                                <td className="px-4 py-3 font-medium text-slate-200">{materialDisplayNames[item.material] ?? item.material}</td>
+                                {item.kilosPorDia.map((kilos, index) => (
+                                  <td key={`${resumen.etapa}-${item.material}-${weekDates[index]}`} className={kilos ? 'px-4 py-3 font-semibold text-white' : 'px-4 py-3 text-slate-500'}>{formatWeight(kilos)} kg</td>
+                                ))}
+                                <td className="px-4 py-3 font-semibold text-sky-300">{formatWeight(item.totalKilos)} kg</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                          <tfoot>
+                            <tr className="border-t-2 border-slate-600 bg-slate-800/80">
+                              <td className="px-4 py-3 font-bold uppercase text-white">Total {resumen.label}</td>
+                              {resumen.totalesPorDia.map((kilos, index) => (
+                                <td key={`${resumen.etapa}-total-${weekDates[index]}`} className="px-4 py-3 font-bold text-white">{formatWeight(kilos)} kg</td>
                               ))}
-                            </select>
-                          ) : registro.proceso}
-                        </td>
-                        <td className="px-4 py-3">{materialDisplayNames[registro.material]}</td>
-                        <td className="px-4 py-3">
-                          {isAdmin ? (
+                              <td className="px-4 py-3 font-bold text-sky-300">{formatWeight(resumen.totalKilos)} kg</td>
+                            </tr>
+                          </tfoot>
+                        </table>
+                      </div>
+                    </details>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className={`grid items-start gap-6 ${isAdmin ? 'xl:grid-cols-2' : ''}`}>
+            {isAdmin && (
+              <div className="card min-w-0 p-5 sm:p-6">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <h3 className="text-xl font-semibold text-white">Ingreso libre de kilos</h3>
+                    <p className="mt-2 text-sm text-slate-400">Como admin puedes registrar un peso para cualquier fecha. Replica la pantalla de carga diaria pero con fecha habilitada.</p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-full bg-slate-900 px-3 py-1 text-sm text-slate-300">Solo admin</span>
+                    <button type="button" className="btn-secondary" aria-expanded={ingresoLibreExpanded} onClick={() => setIngresoLibreExpanded((value) => !value)}>
+                      <Icon name="chevronRight" className={`h-4 w-4 transition-transform ${ingresoLibreExpanded ? 'rotate-90' : ''}`} />
+                      {ingresoLibreExpanded ? 'Ocultar' : 'Mostrar'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className={ingresoLibreExpanded ? 'block' : 'hidden'}>
+                <div className="mt-6 grid gap-4 sm:grid-cols-2 2xl:grid-cols-3">
+                  <label className="space-y-2">
+                    <span className="text-sm text-slate-300">Fecha</span>
+                    <input
+                      type="date"
+                      value={adminRegistroDate}
+                      onChange={(event) => setAdminRegistroDate(event.target.value)}
+                      className="field"
+                    />
+                  </label>
+                  <label className="space-y-2">
+                    <span className="text-sm text-slate-300">Empleado</span>
+                    <select
+                      value={adminRegistroEmpleadoId}
+                      onChange={(event) => setAdminRegistroEmpleadoId(event.target.value)}
+                      className="field"
+                    >
+                      {empleadosActivos.map((empleado) => (
+                        <option key={empleado.id} value={empleado.id}>{empleado.nombre}{empleadoSoloLavador(empleado) ? ' · Solo Lavador' : ''}</option>
+                      ))}
+                    </select>
+                    <span className="block text-xs text-slate-500">Selecciona cualquier empleado, incluido el Lavador, para consultar, corregir o eliminar sus registros.</span>
+                  </label>
+                  <label className="space-y-2">
+                    <span className="text-sm text-slate-300">Kilos / gramos</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={adminRegistroKilos}
+                      onChange={(event) => setAdminRegistroKilos(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key !== 'Enter' || loadingAction) return;
+                        event.preventDefault();
+                        void handleAdminCrearRegistro();
+                      }}
+                      className="field"
+                      placeholder="0.00"
+                    />
+                  </label>
+                </div>
+
+                <div className="mt-4 grid gap-4 sm:grid-cols-2 2xl:grid-cols-3">
+                  <label className="space-y-2">
+                    <span className="text-sm text-slate-300">Proceso</span>
+                    <select
+                      value={adminRegistroProceso}
+                      onChange={(event) => setAdminRegistroProceso(event.target.value as RegistroDiario['proceso'])}
+                      className="field"
+                    >
+                      {adminProcesosDisponibles.map((proceso) => (
+                        <option key={proceso} value={proceso}>{proceso}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-2">
+                    <span className="text-sm text-slate-300">Material</span>
+                    <select
+                      value={adminRegistroMaterial}
+                      onChange={(event) => setAdminRegistroMaterial(event.target.value as RegistroDiario['material'])}
+                      className="field"
+                    >
+                      {adminMaterialesDisponibles.map((material) => (
+                        <option key={material.codigo} value={material.codigo}>{material.nombre}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void handleAdminCrearRegistro()}
+                    disabled={loadingAction || !adminRegistroEmpleadoId || !adminRegistroProceso || (adminRequierePareado && (!adminProcesoPareado || !adminEmpleadoPareadoId))}
+                    className="btn-primary w-full self-end sm:col-span-2 2xl:col-span-1"
+                  >
+                    <Icon name="plus" className="h-4 w-4" /> Registrar kilos
+                  </button>
+                </div>
+
+                {(adminRequierePareado || adminAjusteSopladoRegistrado) && (
+                  <div className="mt-4 rounded-2xl border border-brand-500/20 bg-brand-500/[.06] p-4">
+                    <div className="mb-4">
+                      <p className="text-sm font-semibold text-white">Lavado, aglutinado y soplado</p>
+                      <p className="mt-1 text-xs leading-5 text-slate-400">Cada material tiene su propio soplado por día: el mismo día puedes registrar soplado de Policolor y de Mono. La fecha y el material seleccionados indican cuál estás creando o corrigiendo.</p>
+                    </div>
+                    {adminRequierePareado && (
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        <label className="space-y-2">
+                          <span className="text-sm text-slate-300">Proceso complementario</span>
+                          <select value={adminProcesoPareado} disabled className="field">
+                            <option value={adminProcesoPareado}>{adminProcesoPareado || 'No configurado'}</option>
+                          </select>
+                        </label>
+                        <label className="space-y-2">
+                          <span className="text-sm text-slate-300">Empleado de {adminProcesoPareado || 'proceso complementario'}</span>
+                          <select value={adminEmpleadoPareadoId} onChange={(event) => setAdminEmpleadoPareadoId(event.target.value)} disabled={adminEmpleadosPareados.length <= 1} className="field">
+                            {adminEmpleadosPareados.length === 0 && <option value="">No hay empleados disponibles</option>}
+                            {adminEmpleadosPareados.map((empleado) => <option key={empleado.id} value={empleado.id}>{empleado.nombre}</option>)}
+                          </select>
+                          <span className="block text-xs text-slate-500">{adminEmpleadosPareados.length > 1 ? `Selecciona quién realizó ${adminProcesoPareado}.` : adminEmpleadosPareados.length === 1 ? `El único empleado de ${adminProcesoPareado} disponible fue asignado automáticamente.` : `Se necesita otro empleado activo para ${adminProcesoPareado}.`}</span>
+                        </label>
+                      </div>
+                    )}
+                    <div className={`grid gap-3 ${adminAjusteSopladoRegistrado ? 'mt-4 sm:grid-cols-[1fr_auto] sm:items-end' : adminRequierePareado ? 'mt-4' : ''}`}>
+                      <label className="space-y-2">
+                        <span className="flex items-center justify-between gap-3 text-sm text-slate-300">
+                          Soplado de {materialDisplayNames[adminRegistroMaterial] ?? adminRegistroMaterial} · {adminRegistroDate}
+                          <span className={adminAjusteSopladoRegistrado ? 'badge-success' : 'badge-warning'}>{adminAjusteSopladoRegistrado ? 'Registrado' : 'Nuevo'}</span>
+                        </span>
+                        <div className="relative">
+                          <input type="number" min="0" step="0.01" inputMode="decimal" value={adminSopladoKg} onChange={(event) => setAdminSopladoKg(event.target.value)} className="field pr-12 text-lg font-semibold" />
+                          <span className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-sm text-slate-500">kg</span>
+                        </div>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => void handleAdminActualizarSoplado()}
+                        disabled={loadingAction || (!adminAjusteSopladoRegistrado && (!adminProcesoPareado || !adminEmpleadoPareadoId))}
+                        className="btn-secondary"
+                      >
+                        <Icon name="check" className="h-4 w-4" /> {adminAjusteSopladoRegistrado ? 'Guardar corrección' : 'Guardar soplado'}
+                      </button>
+                    </div>
+                    {adminRequierePareado && (!adminProcesoPareado || !adminEmpleadoPareadoId) && <p role="alert" className="mt-3 text-xs font-medium text-amber-300">Configura un empleado activo para el proceso complementario antes de registrar.</p>}
+                  </div>
+                )}
+
+                <div className="mt-5 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-800 bg-slate-950/60 px-4 py-3 text-xs text-slate-400">
+                  <span>La fecha, el empleado, el proceso y el material también filtran la tabla.</span>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="font-semibold text-slate-200">
+                      {cargandoIngresoLibre ? 'Consultando…' : `${registrosIngresoLibreFiltrados.length} registro(s) · ${registrosIngresoLibreSeleccionados.length} seleccionado(s)`}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={loadingAction || registrosIngresoLibreSeleccionados.length === 0}
+                      onClick={() => {
+                        const ids = [...registrosIngresoLibreSeleccionados];
+                        setConfirmAction({
+                          title: `Eliminar ${ids.length} registro(s)`,
+                          description: 'Los registros seleccionados desaparecerán del consolidado, la analítica y el ingreso libre. Esta acción no se puede deshacer.',
+                          run: () => handleEliminarRegistrosDiarios(ids)
+                        });
+                      }}
+                      className="btn-danger btn-sm"
+                    >
+                      Eliminar seleccionados
+                    </button>
+                  </div>
+                </div>
+                <div className="responsive-table mt-6 overflow-x-auto">
+                  <table className="w-full border-collapse text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-800 text-slate-300">
+                        <th className="w-12 px-4 py-3">
+                          <input
+                            type="checkbox"
+                            aria-label="Seleccionar todos los registros visibles"
+                            checked={todosRegistrosIngresoLibreSeleccionados}
+                            disabled={loadingAction || idsRegistrosIngresoLibreVisibles.length === 0}
+                            onChange={(event) => setRegistrosIngresoLibreSeleccionados(
+                              event.target.checked ? idsRegistrosIngresoLibreVisibles : []
+                            )}
+                            className="h-4 w-4 accent-brand-500"
+                          />
+                        </th>
+                        <th className="px-4 py-3">Fecha</th>
+                        <th className="px-4 py-3">Empleado</th>
+                        <th className="px-4 py-3">Proceso</th>
+                        <th className="px-4 py-3">Material</th>
+                        <th className="px-4 py-3">Kilos</th>
+                        <th className="px-4 py-3">Acciones</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {registrosIngresoLibreFiltrados.map((registro) => (
+                        <tr key={registro.id} className="border-b border-slate-800 hover:bg-slate-950/60">
+                          <td className="px-4 py-3">
+                            <input
+                              type="checkbox"
+                              aria-label={`Seleccionar registro de ${registro.fecha}`}
+                              checked={registrosIngresoLibreSeleccionados.includes(registro.id)}
+                              disabled={loadingAction}
+                              onChange={(event) => setRegistrosIngresoLibreSeleccionados((actuales) =>
+                                event.target.checked
+                                  ? [...actuales, registro.id]
+                                  : actuales.filter((id) => id !== registro.id)
+                              )}
+                              className="h-4 w-4 accent-brand-500"
+                            />
+                          </td>
+                          <td className="px-4 py-3">{registro.fecha}</td>
+                          <td className="px-4 py-3">{empleados.find((emp) => emp.id === registro.empleado_id)?.nombre ?? 'Empleado'}</td>
+                          <td className="px-4 py-3">{registro.proceso}</td>
+                          <td className="px-4 py-3">{materialDisplayNames[registro.material]}</td>
+                          <td className="px-4 py-3">
                             <input
                               type="number"
                               min="0"
                               step="0.01"
                               value={registroEditValues[registro.id] ?? registro.peso_kg?.toString() ?? ''}
-                              onChange={(event) => setRegistroEditValues((current) => ({
-                                ...current,
-                                [registro.id]: event.target.value
-                              }))}
-                              className="w-28 rounded-xl bg-slate-950 px-3 py-2"
+                              onChange={(event) => setRegistroEditValues((current) => ({ ...current, [registro.id]: event.target.value }))}
+                              className="w-28 rounded-2xl bg-slate-950 px-3 py-2 text-slate-100"
                             />
-                          ) : `${formatWeight(registro.peso_kg ?? 0)} kg`}
-                        </td>
-                        <td className="px-4 py-3">{registro.cantidad_bultos ?? '-'}</td>
-                        <td className="px-4 py-3">{registro.creado_por || 'N/A'}</td>
-                        {isAdmin && (
+                          </td>
                           <td className="px-4 py-3">
+                            <div className="flex flex-wrap gap-2">
                             <button
                               type="button"
                               onClick={() => handleActualizarRegistroDiario(registro.id)}
                               disabled={loadingAction}
-                              className="rounded-xl bg-sky-500 px-3 py-2 text-white hover:bg-sky-400 disabled:opacity-60"
+                              className="btn-primary btn-sm"
                             >
-                              Guardar cambios
+                              Guardar
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmAction({ title: 'Eliminar registro de kilos', description: 'Este registro desaparecerá del consolidado, la analítica y el ingreso libre. Esta acción no se puede deshacer.', run: () => handleEliminarRegistroDiario(registro.id) })}
+                              disabled={loadingAction}
+                              className="btn-danger btn-sm"
+                            >
+                              Eliminar
+                            </button>
+                            </div>
                           </td>
-                        )}
+                        </tr>
+                      ))}
+                      {!cargandoIngresoLibre && registrosIngresoLibreFiltrados.length === 0 && (
+                        <tr>
+                          <td colSpan={7} className="px-4 py-8 text-center text-sm text-slate-500">
+                            No hay registros que coincidan con los cuatro filtros.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                    <tfoot>
+                      <tr className="border-t-2 border-brand-500/40 bg-slate-950/80 font-bold text-white">
+                        <td colSpan={5} className="px-4 py-4 text-right">Total de los registros filtrados</td>
+                        <td className="px-4 py-4 text-brand-300">{formatWeight(totalKilosIngresoLibreFiltrados)} kg</td>
+                        <td className="px-4 py-4" />
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-            </div>
-          </div>
-
-          {isAdmin && (
-            <div className="card p-5 sm:p-6">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <h3 className="text-xl font-semibold">Ingreso libre de kilos</h3>
-                  <p className="mt-2 text-sm text-slate-400">Como admin puedes registrar un peso para cualquier fecha. Replica la pantalla de carga diaria pero con fecha habilitada.</p>
+                    </tfoot>
+                  </table>
                 </div>
-                <div className="flex items-center gap-2">
-                  <span className="rounded-full bg-slate-900 px-3 py-1 text-sm text-slate-300">Solo admin</span>
-                  <button type="button" className="btn-secondary" aria-expanded={ingresoLibreExpanded} onClick={() => setIngresoLibreExpanded((value) => !value)}>
-                    <Icon name="chevronRight" className={`h-4 w-4 transition-transform ${ingresoLibreExpanded ? 'rotate-90' : ''}`} />
-                    {ingresoLibreExpanded ? 'Ocultar' : 'Mostrar'}
-                  </button>
                 </div>
               </div>
+            )}
+            <div className="card min-w-0 p-5 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h3 className="text-xl font-semibold text-white">Detalle por empleado</h3>
+                  <p className="mt-2 text-sm text-slate-400">Selecciona empleado y día de la semana para ver todos los registros exactos tal como se ingresaron.</p>
+                </div>
+                <button type="button" className="btn-secondary" aria-expanded={detalleEmpleadoExpanded} onClick={() => setDetalleEmpleadoExpanded((value) => !value)}>
+                  <Icon name="chevronRight" className={`h-4 w-4 transition-transform ${detalleEmpleadoExpanded ? 'rotate-90' : ''}`} />
+                  {detalleEmpleadoExpanded ? 'Ocultar' : 'Mostrar'}
+                </button>
+              </div>
 
-              <div className={ingresoLibreExpanded ? 'block' : 'hidden'}>
-              <div className="mt-6 grid gap-4 lg:grid-cols-3">
+              <div className={detalleEmpleadoExpanded ? 'block' : 'hidden'}>
+              <div className="mt-6 grid gap-4 sm:grid-cols-2">
+                <label className="space-y-2">
+                  <span className="text-sm text-slate-300">Empleado</span>
+                  <select
+                    value={selectedEmpleadoId}
+                    onChange={(event) => setSelectedEmpleadoId(event.target.value)}
+                    className="field"
+                  >
+                    {empleadosActivos.map((empleado) => (
+                      <option key={empleado.id} value={empleado.id}>{empleado.nombre}</option>
+                    ))}
+                  </select>
+                </label>
                 <label className="space-y-2">
                   <span className="text-sm text-slate-300">Fecha</span>
                   <input
                     type="date"
-                    value={adminRegistroDate}
-                    onChange={(event) => setAdminRegistroDate(event.target.value)}
-                    className="w-full rounded-2xl bg-slate-900 px-4 py-3"
-                  />
-                </label>
-                <label className="space-y-2">
-                  <span className="text-sm text-slate-300">Empleado</span>
-                  <select
-                    value={adminRegistroEmpleadoId}
-                    onChange={(event) => setAdminRegistroEmpleadoId(event.target.value)}
-                    className="w-full rounded-2xl bg-slate-900 px-4 py-3"
-                  >
-                    {empleadosActivos.map((empleado) => (
-                      <option key={empleado.id} value={empleado.id}>{empleado.nombre}{empleadoSoloLavador(empleado) ? ' · Solo Lavador' : ''}</option>
-                    ))}
-                  </select>
-                  <span className="block text-xs text-slate-500">Selecciona cualquier empleado, incluido el Lavador, para consultar, corregir o eliminar sus registros.</span>
-                </label>
-                <label className="space-y-2">
-                  <span className="text-sm text-slate-300">Kilos / gramos</span>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={adminRegistroKilos}
-                    onChange={(event) => setAdminRegistroKilos(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key !== 'Enter' || loadingAction) return;
-                      event.preventDefault();
-                      void handleAdminCrearRegistro();
-                    }}
-                    className="w-full rounded-2xl bg-slate-900 px-4 py-3"
-                    placeholder="0.00"
+                    value={selectedWeekDate}
+                    min={weekDates[0]}
+                    max={weekDates[weekDates.length - 1]}
+                    onChange={(event) => setSelectedWeekDate(event.target.value)}
+                    className="field"
                   />
                 </label>
               </div>
 
-              <div className="mt-4 grid gap-4 lg:grid-cols-3">
-                <label className="space-y-2">
-                  <span className="text-sm text-slate-300">Proceso</span>
-                  <select
-                    value={adminRegistroProceso}
-                    onChange={(event) => setAdminRegistroProceso(event.target.value as RegistroDiario['proceso'])}
-                    className="w-full rounded-2xl bg-slate-900 px-4 py-3"
-                  >
-                    {adminProcesosDisponibles.map((proceso) => (
-                      <option key={proceso} value={proceso}>{proceso}</option>
-                    ))}
-                  </select>
-                </label>
-                <label className="space-y-2">
-                  <span className="text-sm text-slate-300">Material</span>
-                  <select
-                    value={adminRegistroMaterial}
-                    onChange={(event) => setAdminRegistroMaterial(event.target.value as RegistroDiario['material'])}
-                    className="w-full rounded-2xl bg-slate-900 px-4 py-3"
-                  >
-                    {adminMaterialesDisponibles.map((material) => (
-                      <option key={material.codigo} value={material.codigo}>{material.nombre}</option>
-                    ))}
-                  </select>
-                </label>
-                <button
-                  type="button"
-                  onClick={() => void handleAdminCrearRegistro()}
-                  disabled={loadingAction || !adminRegistroEmpleadoId || !adminRegistroProceso || (adminRequierePareado && (!adminProcesoPareado || !adminEmpleadoPareadoId))}
-                  className="btn-primary h-[50px] w-full self-end bg-emerald-500 hover:bg-emerald-400"
-                >
-                  <Icon name="plus" className="h-4 w-4" /> Registrar kilos
-                </button>
-              </div>
-
-              {(adminRequierePareado || adminAjusteSopladoRegistrado) && (
-                <div className="mt-4 rounded-2xl border border-brand-500/20 bg-brand-500/[.06] p-4">
-                  <div className="mb-4">
-                    <p className="text-sm font-semibold text-white">Lavado, aglutinado y soplado</p>
-                    <p className="mt-1 text-xs leading-5 text-slate-400">La fecha seleccionada controla el único ajuste de soplado permitido para ese día.</p>
-                  </div>
-                  {adminRequierePareado && (
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      <label className="space-y-2">
-                        <span className="text-sm text-slate-300">Proceso complementario</span>
-                        <select value={adminProcesoPareado} disabled className="field">
-                          <option value={adminProcesoPareado}>{adminProcesoPareado || 'No configurado'}</option>
-                        </select>
-                      </label>
-                      <label className="space-y-2">
-                        <span className="text-sm text-slate-300">Empleado de {adminProcesoPareado || 'proceso complementario'}</span>
-                        <select value={adminEmpleadoPareadoId} onChange={(event) => setAdminEmpleadoPareadoId(event.target.value)} disabled={adminEmpleadosPareados.length <= 1} className="field">
-                          {adminEmpleadosPareados.length === 0 && <option value="">No hay empleados disponibles</option>}
-                          {adminEmpleadosPareados.map((empleado) => <option key={empleado.id} value={empleado.id}>{empleado.nombre}</option>)}
-                        </select>
-                        <span className="block text-xs text-slate-500">{adminEmpleadosPareados.length > 1 ? `Selecciona quién realizó ${adminProcesoPareado}.` : adminEmpleadosPareados.length === 1 ? `El único empleado de ${adminProcesoPareado} disponible fue asignado automáticamente.` : `Se necesita otro empleado activo para ${adminProcesoPareado}.`}</span>
-                      </label>
-                    </div>
-                  )}
-                  <div className={`grid gap-3 ${adminAjusteSopladoRegistrado ? 'mt-4 sm:grid-cols-[1fr_auto] sm:items-end' : adminRequierePareado ? 'mt-4' : ''}`}>
-                    <label className="space-y-2">
-                      <span className="flex items-center justify-between gap-3 text-sm text-slate-300">
-                        Soplado de {adminRegistroDate}
-                        <span className={adminAjusteSopladoRegistrado ? 'badge-success' : 'badge-warning'}>{adminAjusteSopladoRegistrado ? 'Registrado' : 'Nuevo'}</span>
-                      </span>
-                      <div className="relative">
-                        <input type="number" min="0" step="0.01" inputMode="decimal" value={adminSopladoKg} onChange={(event) => setAdminSopladoKg(event.target.value)} className="field pr-12 text-lg font-semibold" />
-                        <span className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-sm text-slate-500">kg</span>
-                      </div>
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => void handleAdminActualizarSoplado()}
-                      disabled={loadingAction || (!adminAjusteSopladoRegistrado && (!adminProcesoPareado || !adminEmpleadoPareadoId))}
-                      className="btn-secondary"
-                    >
-                      <Icon name="check" className="h-4 w-4" /> {adminAjusteSopladoRegistrado ? 'Guardar corrección' : 'Guardar soplado'}
-                    </button>
-                  </div>
-                  {adminRequierePareado && (!adminProcesoPareado || !adminEmpleadoPareadoId) && <p role="alert" className="mt-3 text-xs font-medium text-amber-300">Configura un empleado activo para el proceso complementario antes de registrar.</p>}
+              <div className="mt-6 grid gap-3 text-sm text-slate-300 sm:grid-cols-2 2xl:grid-cols-4">
+                <div className="rounded-3xl bg-slate-900/95 p-4">
+                  <p className="text-slate-500">Empleado</p>
+                  <p className="mt-2 font-semibold text-white">{selectedEmpleadoName || 'Sin empleado'}</p>
                 </div>
-              )}
-
-              <div className="mt-5 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-800 bg-slate-950/60 px-4 py-3 text-xs text-slate-400">
-                <span>La fecha, el empleado, el proceso y el material también filtran la tabla.</span>
-                <div className="flex flex-wrap items-center gap-3">
-                  <span className="font-semibold text-slate-200">
-                    {cargandoIngresoLibre ? 'Consultando…' : `${registrosIngresoLibreFiltrados.length} registro(s) · ${registrosIngresoLibreSeleccionados.length} seleccionado(s)`}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={loadingAction || registrosIngresoLibreSeleccionados.length === 0}
-                    onClick={() => {
-                      const ids = [...registrosIngresoLibreSeleccionados];
-                      setConfirmAction({
-                        title: `Eliminar ${ids.length} registro(s)`,
-                        description: 'Los registros seleccionados desaparecerán del consolidado, la analítica y el ingreso libre. Esta acción no se puede deshacer.',
-                        run: () => handleEliminarRegistrosDiarios(ids)
-                      });
-                    }}
-                    className="rounded-xl bg-rose-500 px-3 py-2 font-semibold text-white transition hover:bg-rose-400 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    Eliminar seleccionados
-                  </button>
+                <div className="rounded-3xl bg-slate-900/95 p-4">
+                  <p className="text-slate-500">Fecha seleccionada</p>
+                  <p className="mt-2 font-semibold text-white">{selectedWeekDate || 'Sin fecha'}</p>
+                </div>
+                <div className="rounded-3xl bg-slate-900/95 p-4">
+                  <p className="text-slate-500">Día</p>
+                  <p className="mt-2 font-semibold text-white">{weekDates.includes(selectedWeekDate) ? diasSemana[weekDates.indexOf(selectedWeekDate)] : '-'}</p>
+                </div>
+                <div className="rounded-3xl bg-slate-900/95 p-4">
+                  <p className="text-slate-500">Registros</p>
+                  <p className="mt-2 font-semibold text-white">{registrosPorEmpleadoYDia.length}</p>
                 </div>
               </div>
+
               <div className="responsive-table mt-6 overflow-x-auto">
-                <table className="w-full border-collapse text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-slate-800 text-slate-300">
-                      <th className="w-12 px-4 py-3">
-                        <input
-                          type="checkbox"
-                          aria-label="Seleccionar todos los registros visibles"
-                          checked={todosRegistrosIngresoLibreSeleccionados}
-                          disabled={loadingAction || idsRegistrosIngresoLibreVisibles.length === 0}
-                          onChange={(event) => setRegistrosIngresoLibreSeleccionados(
-                            event.target.checked ? idsRegistrosIngresoLibreVisibles : []
+                {registrosPorEmpleadoYDia.length === 0 ? (
+                  <p className="rounded-3xl border border-slate-800 bg-slate-900/95 p-4 text-sm text-slate-400">No hay registros para este empleado y día.</p>
+                ) : (
+                  <table className="w-full border-collapse text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-800 text-slate-300">
+                        <th className="px-4 py-3">Proceso</th>
+                        <th className="px-4 py-3">Material</th>
+                        <th className="px-4 py-3">Kilos</th>
+                        <th className="px-4 py-3">Cantidad</th>
+                        <th className="px-4 py-3">Creado por</th>
+                        {isAdmin && <th className="px-4 py-3">Acciones</th>}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {registrosPorEmpleadoYDia.map((registro) => (
+                        <tr key={registro.id} className="border-b border-slate-800 hover:bg-slate-950/60">
+                          <td className="px-4 py-3">
+                            {isAdmin ? (
+                              <select
+                                value={registroProcesoEditValues[registro.id] ?? registro.proceso}
+                                onChange={(event) => setRegistroProcesoEditValues((current) => ({
+                                  ...current,
+                                  [registro.id]: event.target.value as Proceso
+                                }))}
+                                className="min-w-36 rounded-xl bg-slate-950 px-3 py-2"
+                              >
+                                {procesos.map((procesoItem) => (
+                                  <option key={procesoItem} value={procesoItem}>{procesoItem}</option>
+                                ))}
+                              </select>
+                            ) : registro.proceso}
+                          </td>
+                          <td className="px-4 py-3">{materialDisplayNames[registro.material]}</td>
+                          <td className="px-4 py-3">
+                            {isAdmin ? (
+                              <input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                value={registroEditValues[registro.id] ?? registro.peso_kg?.toString() ?? ''}
+                                onChange={(event) => setRegistroEditValues((current) => ({
+                                  ...current,
+                                  [registro.id]: event.target.value
+                                }))}
+                                className="w-28 rounded-xl bg-slate-950 px-3 py-2"
+                              />
+                            ) : `${formatWeight(registro.peso_kg ?? 0)} kg`}
+                          </td>
+                          <td className="px-4 py-3">{registro.cantidad_bultos ?? '-'}</td>
+                          <td className="px-4 py-3">{registro.creado_por || 'N/A'}</td>
+                          {isAdmin && (
+                            <td className="px-4 py-3">
+                              <div className="flex flex-nowrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleActualizarRegistroDiario(registro.id)}
+                                disabled={loadingAction}
+                                className="btn-primary btn-sm"
+                              >
+                                Guardar cambios
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmAction({ title: 'Eliminar registro de kilos', description: 'Este registro desaparecerá del consolidado, la analítica y el ingreso libre. Esta acción no se puede deshacer.', run: () => handleEliminarRegistroDiario(registro.id) })}
+                                disabled={loadingAction}
+                                className="btn-danger btn-sm"
+                              >
+                                Eliminar
+                              </button>
+                              </div>
+                            </td>
                           )}
-                          className="h-4 w-4 accent-brand-500"
-                        />
-                      </th>
-                      <th className="px-4 py-3">Fecha</th>
-                      <th className="px-4 py-3">Empleado</th>
-                      <th className="px-4 py-3">Proceso</th>
-                      <th className="px-4 py-3">Material</th>
-                      <th className="px-4 py-3">Kilos</th>
-                      <th className="px-4 py-3">Acciones</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {registrosIngresoLibreFiltrados.map((registro) => (
-                      <tr key={registro.id} className="border-b border-slate-800 hover:bg-slate-950/60">
-                        <td className="px-4 py-3">
-                          <input
-                            type="checkbox"
-                            aria-label={`Seleccionar registro de ${registro.fecha}`}
-                            checked={registrosIngresoLibreSeleccionados.includes(registro.id)}
-                            disabled={loadingAction}
-                            onChange={(event) => setRegistrosIngresoLibreSeleccionados((actuales) =>
-                              event.target.checked
-                                ? [...actuales, registro.id]
-                                : actuales.filter((id) => id !== registro.id)
-                            )}
-                            className="h-4 w-4 accent-brand-500"
-                          />
-                        </td>
-                        <td className="px-4 py-3">{registro.fecha}</td>
-                        <td className="px-4 py-3">{empleados.find((emp) => emp.id === registro.empleado_id)?.nombre ?? 'Empleado'}</td>
-                        <td className="px-4 py-3">{registro.proceso}</td>
-                        <td className="px-4 py-3">{materialDisplayNames[registro.material]}</td>
-                        <td className="px-4 py-3">
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            value={registroEditValues[registro.id] ?? registro.peso_kg?.toString() ?? ''}
-                            onChange={(event) => setRegistroEditValues((current) => ({ ...current, [registro.id]: event.target.value }))}
-                            className="w-28 rounded-2xl bg-slate-950 px-3 py-2 text-slate-100"
-                          />
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            onClick={() => handleActualizarRegistroDiario(registro.id)}
-                            disabled={loadingAction}
-                            className="rounded-2xl bg-sky-500 px-3 py-2 text-white transition hover:bg-sky-400 disabled:opacity-60"
-                          >
-                            Guardar
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmAction({ title: 'Eliminar registro de kilos', description: 'Este registro desaparecerá del consolidado, la analítica y el ingreso libre. Esta acción no se puede deshacer.', run: () => handleEliminarRegistroDiario(registro.id) })}
-                            disabled={loadingAction}
-                            className="rounded-2xl bg-rose-500 px-3 py-2 text-white transition hover:bg-rose-400 disabled:opacity-60"
-                          >
-                            Eliminar
-                          </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                    {!cargandoIngresoLibre && registrosIngresoLibreFiltrados.length === 0 && (
-                      <tr>
-                        <td colSpan={7} className="px-4 py-8 text-center text-sm text-slate-500">
-                          No hay registros que coincidan con los cuatro filtros.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                  <tfoot>
-                    <tr className="border-t-2 border-brand-500/40 bg-slate-950/80 font-bold text-white">
-                      <td colSpan={5} className="px-4 py-4 text-right">Total de los registros filtrados</td>
-                      <td className="px-4 py-4 text-brand-300">{formatWeight(totalKilosIngresoLibreFiltrados)} kg</td>
-                      <td className="px-4 py-4" />
-                    </tr>
-                  </tfoot>
-                </table>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
               </div>
               </div>
             </div>
-          )}
+          </div>
 
           <div className="grid gap-6 xl:grid-cols-[3fr_1fr]">
             <div className="card p-5 sm:p-6">
               <div className="flex flex-wrap items-start justify-between gap-4">
-                <div><h3 className="text-xl font-semibold">Pagos adicionales</h3><p className="mt-1 text-sm text-slate-400">Registra y consulta conceptos por fecha y empleado dentro de la semana.</p></div>
+                <div><h3 className="text-xl font-semibold text-white">Pagos adicionales</h3><p className="mt-1 text-sm text-slate-400">Registra y consulta conceptos por fecha y empleado dentro de la semana.</p></div>
                 <button type="button" className="btn-secondary" aria-expanded={pagosAdicionalesExpanded} onClick={() => setPagosAdicionalesExpanded((value) => !value)}>
                   <Icon name="chevronRight" className={`h-4 w-4 transition-transform ${pagosAdicionalesExpanded ? 'rotate-90' : ''}`} />
                   {pagosAdicionalesExpanded ? 'Ocultar' : 'Mostrar'}
@@ -2828,7 +3230,7 @@ export function AdminDashboardPage() {
                 <button
                   type="submit"
                   disabled={loadingAction || semanaNominaNoEditable}
-                  className="h-full rounded-2xl bg-emerald-500 px-4 py-3 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
+                  className="btn-primary h-full"
                 >
                   Agregar pago
                 </button>
@@ -2860,7 +3262,7 @@ export function AdminDashboardPage() {
               </div>
             </div>
             <div className="card p-5 sm:p-6">
-              <h3 className="text-xl font-semibold">Nómina semanal</h3>
+              <h3 className="text-xl font-semibold text-white">Nómina semanal</h3>
               <p className="mt-2 text-slate-400">Guarda el total de pagos para esta semana.</p>
               {isAdmin && <button
                 type="button"
@@ -2872,7 +3274,7 @@ export function AdminDashboardPage() {
                   run: handleGuardarNominaSemanal
                 })}
                 disabled={loadingAction || nominaSemanaPagada || !weekDates.length}
-                className="mt-6 w-full rounded-2xl bg-sky-500 px-4 py-3 font-semibold text-slate-950 transition hover:bg-sky-400 disabled:opacity-60"
+                className="btn-success mt-6 w-full"
               >
                 {nominaSemanaPagada ? 'Nómina pagada y cerrada' : 'Pagar y guardar nómina semanal'}
               </button>}
@@ -2893,7 +3295,7 @@ export function AdminDashboardPage() {
             <div className="flex flex-col justify-between gap-5 lg:flex-row lg:items-end">
               <div>
                 <p className="eyebrow">Análisis operativo</p>
-                <h2 className="mt-1 text-2xl font-bold text-white">Volumen de producción</h2>
+                <h2 className="mt-1 text-2xl font-semibold text-white">Volumen de producción</h2>
                 <p className="mt-1 text-sm text-slate-400">Datos obtenidos directamente de los registros diarios.</p>
               </div>
               <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
@@ -2929,7 +3331,7 @@ export function AdminDashboardPage() {
             <div className="border-b border-slate-800 p-5 sm:p-6">
               <p className="eyebrow">Histórico contable</p>
               <div className="mt-1 flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
-                <div><h3 className="text-xl font-bold text-white">Nóminas pagadas</h3><p className="mt-1 text-sm text-slate-400">Valores congelados al momento de cerrar cada semana.</p></div>
+                <div><h3 className="text-xl font-semibold text-white">Nóminas pagadas</h3><p className="mt-1 text-sm text-slate-400">Valores congelados al momento de cerrar cada semana.</p></div>
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
                   {cierresHistoricos.length > 0 && <label className="field-label min-w-64"><span>Seleccionar semana pagada</span><select className="field-input" value={filtroCierreNominaId} onChange={(event) => setFiltroCierreNominaId(event.target.value)}><option value="all">Todas las semanas</option>{cierresHistoricos.map((cierre, index) => <option key={cierre.id} value={cierre.id}>{index === 0 ? 'Última · ' : ''}{cierre.semana_inicio} — {cierre.semana_fin}</option>)}</select></label>}
                   <span className="badge-success h-fit">{cierresHistoricos.length} {cierresHistoricos.length === 1 ? 'cierre' : 'cierres'}</span>
@@ -2982,71 +3384,101 @@ export function AdminDashboardPage() {
             <div className="card grid min-h-64 place-items-center"><div className="text-center"><span className="mx-auto block h-7 w-7 animate-spin rounded-full border-2 border-brand-400/20 border-t-brand-400" /><p className="mt-3 text-sm text-slate-500">Consultando producción…</p></div></div>
           ) : (
           <>
-          <div className="grid gap-6 lg:grid-cols-2 xl:grid-cols-3">
-          <div className="rounded-3xl border border-slate-800 bg-slate-900/95 p-6 shadow-lg shadow-slate-950/20">
-            <h3 className="text-xl font-semibold">Volumen por proceso</h3>
-            <div className="mt-4 space-y-3 text-slate-300">
-              {procesos.map((proceso) => (
-                <div key={proceso} className="flex items-center justify-between rounded-3xl bg-slate-950/70 px-4 py-3">
-                  <span>{proceso}</span>
-                  <span className="font-semibold text-sky-300">{formatWeight(estadisticas.procesos[proceso] ?? 0)} kg</span>
-                </div>
-              ))}
-            </div>
-          </div>
-          <div className="rounded-3xl border border-slate-800 bg-slate-900/95 p-6 shadow-lg shadow-slate-950/20">
-            <h3 className="text-xl font-semibold">Volumen por material picado</h3>
-            <p className="mt-1 text-xs text-slate-500">Materia picada disponible para programar los siguientes turnos.</p>
-            <div className="mt-4 space-y-3 text-slate-300">
-              {materiales.map((material) => (
-                <div key={material} className="flex items-center justify-between rounded-3xl bg-slate-950/70 px-4 py-3">
-                  <span>{materialDisplayNames[material]}</span>
-                  <span className="font-semibold text-violet-300">{formatWeight(estadisticas.materialesPicado[material] ?? 0)} kg</span>
-                </div>
-              ))}
-            </div>
-          </div>
-          <div className="rounded-3xl border border-slate-800 bg-slate-900/95 p-6 shadow-lg shadow-slate-950/20">
-            <h3 className="text-xl font-semibold">Volumen por material aglutinado</h3>
-            <p className="mt-1 text-xs text-slate-500">Salida final neta por material, incluyendo el descuento de soplado.</p>
-            <div className="mt-4 space-y-3 text-slate-300">
-              {materiales.map((material) => (
-                <div key={material} className="flex items-center justify-between rounded-3xl bg-slate-950/70 px-4 py-3">
-                  <span>{materialDisplayNames[material]}</span>
-                  {(() => {
-                    const valor = estadisticas.materialesAglutinado[material] ?? 0;
-                    const materialCatalogo = catalogoMateriales.find((item) => item.codigo === material);
-                    const soplado = Boolean(materialCatalogo && esMaterialSoplado(materialCatalogo));
-                    return <span className={`font-semibold ${soplado ? 'text-rose-300' : 'text-sky-300'}`}>{soplado ? `${formatWeight(Math.abs(valor))} kg descuento` : `${formatWeight(valor)} kg`}</span>;
-                  })()}
-                </div>
-              ))}
-            </div>
-          </div>
-          </div>
-          <div className="rounded-3xl border border-slate-800 bg-slate-900/95 p-6 shadow-lg shadow-slate-950/20">
-            <h3 className="text-xl font-semibold">Resumen rápido</h3>
-            <div className="mt-4 space-y-3 text-slate-300">
-              <div className="rounded-3xl bg-slate-950/70 px-4 py-3">
-                <p>Total empleados</p>
-                <p className="text-3xl font-semibold text-sky-300">{estadisticas.totalEmpleadosPeriodo}</p>
-                <p className="mt-1 text-xs text-slate-500">Empleados con registros en el periodo.</p>
-              </div>
-              <div className="rounded-3xl bg-slate-950/70 px-4 py-3">
-                <p>Movimientos filtrados</p>
-                <p className="text-3xl font-semibold text-sky-300">{registrosAnaliticaFiltrados.length}</p>
-                <p className="mt-1 text-xs text-slate-500">{estadisticas.totalSalidasFinales} corresponden al proceso final Aglutinado.</p>
-              </div>
-              <div className="rounded-3xl bg-slate-950/70 px-4 py-3">
-                <p>Total kg del periodo</p>
-                <p className="text-3xl font-semibold text-sky-300">{estadisticas.totalFinalKg.toLocaleString('es-CO')} kg</p>
-                <p className="mt-1 text-xs text-slate-500">{filtroDetalleProceso ? `Suma del proceso filtrado: ${filtroDetalleProceso}.` : 'Producción neta del proceso final Aglutinado.'}</p>
+          <div className="card overflow-hidden">
+            <div className="flex flex-col justify-between gap-4 border-b border-slate-800 p-5 sm:flex-row sm:items-end sm:p-6">
+              <div>
+                <p className="eyebrow">Ciclo del material</p>
+                <h3 className="mt-1 text-xl font-semibold text-white">Camión → Picado → Lavado → Aglutinado → Peletizado → Extrusión</h3>
+                <p className="mt-1 text-sm text-slate-400">Kilos registrados en cada etapa durante el periodo. Lo que queda pendiente entre etapas está en "Inventario en proceso".</p>
               </div>
             </div>
+            {!controlPlantaDisponible && (
+              <p className="border-b border-slate-800 bg-amber-500/5 px-5 py-3 text-sm text-amber-300">
+                Camión, peletizado y extrusión aparecen en 0 porque falta aplicar la migración <code className="rounded bg-slate-800 px-1">20261128120000_movimientos_planta.sql</code>.
+              </p>
+            )}
+            <div className="grid gap-3 p-5 sm:grid-cols-2 sm:p-6 lg:grid-cols-3 2xl:grid-cols-6">
+              {ETAPAS_CICLO.map((etapa) => {
+                const detalle: string = etapa.descripcion;
+                return (
+                  <div key={etapa.key} className="rounded-2xl border border-slate-800 bg-slate-950/60 p-4">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">{etapa.label}</p>
+                    <p className="mt-2 text-2xl font-bold text-white">{formatWeight(totalBalanceCiclo[etapa.key])} <span className="text-sm font-medium text-slate-500">kg</span></p>
+                    <p className="mt-1 text-xs text-slate-500">{detalle}</p>
+                    {etapa.key === 'aglutinado' && totalBalanceCiclo.soplado > 0 && (
+                      <p className="mt-1 text-xs text-amber-300">Incluye +{formatWeight(totalBalanceCiclo.soplado)} kg de soplado añadido</p>
+                    )}
+                    {etapa.key === 'aglutinado' && aglutinadoMateriaPrima > 0 && (
+                      <p className="mt-1 text-xs text-sky-300">{formatWeight(aglutinadoMateriaPrima)} kg se venden como materia prima ({nombresMateriaPrima})</p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <div className="border-t border-slate-800 p-5 sm:p-6">
+              <h4 className="font-semibold text-white">Volumen por etapa</h4>
+              <p className="mt-1 text-xs text-slate-500">Cada barra es el total de kilos de la etapa. Pasa el cursor para ver el valor exacto.</p>
+              <div className="mt-4 space-y-3">
+                {ETAPAS_CICLO.map((etapa) => {
+                  const maximo = Math.max(1, ...ETAPAS_CICLO.map((item) => totalBalanceCiclo[item.key]));
+                  const valor = totalBalanceCiclo[etapa.key];
+                  return (
+                    <div key={etapa.key} className="grid grid-cols-[90px_minmax(0,1fr)_110px] items-center gap-3 text-sm" title={`${etapa.label}: ${formatWeight(valor)} kg`}>
+                      <span className="text-slate-300">{etapa.label}</span>
+                      <div className="h-6 rounded-md bg-slate-800/60">
+                        <div className="h-6 rounded-r-md bg-brand-500" style={{ width: `${Math.max(0, (valor / maximo) * 100)}%` }} />
+                      </div>
+                      <span className="text-right font-semibold text-slate-100">{formatWeight(valor)} kg</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <InventarioPlantaSection
+            rango={rangoAnalitica}
+            materiales={materialesSinSoplado}
+            nombresMaterial={materialDisplayNames}
+            esAdmin={isAdmin}
+            usuarioId={profile?.id ?? null}
+            recargar={versionMovimientos * 100000 + registrosAnalitica.length}
+            onMensaje={notify}
+          />
+
+          <div className="card overflow-hidden">
+            <div className="border-b border-slate-800 p-5 sm:p-6">
+              <h3 className="text-xl font-semibold text-white">Balance diario</h3>
+              <p className="mt-1 text-sm text-slate-400">Kilos de cada etapa por día. Útil para ubicar el día en que aparece una diferencia.</p>
+            </div>
+            {filasBalanceDiario.length === 0 ? (
+              <p className="p-6 text-center text-sm text-slate-500">No hay movimientos en este periodo.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[900px] border-collapse text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-slate-400">
+                      <th className="px-4 py-3">Fecha</th>
+                      {ETAPAS_CICLO.map((etapa) => <th key={etapa.key} className="px-4 py-3 text-right">{etapa.label}</th>)}
+                      <th className="px-4 py-3 text-right">Soplado añadido</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filasBalanceDiario.map(([fecha, kilos]) => (
+                      <tr key={fecha} className="border-t border-slate-800/70 hover:bg-slate-950/50">
+                        <td className="px-4 py-3 font-medium text-white">{fecha}</td>
+                        {ETAPAS_CICLO.map((etapa) => <td key={etapa.key} className={`px-4 py-3 text-right ${kilos[etapa.key] ? 'text-slate-100' : 'text-slate-600'}`}>{formatWeight(kilos[etapa.key])}</td>)}
+                        <td className="px-4 py-3 text-right text-slate-400">{kilos.soplado ? `+${formatWeight(kilos.soplado)}` : '0'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
           <div className="card overflow-hidden">
             <div className="flex flex-col justify-between gap-3 border-b border-slate-800 p-5 sm:flex-row sm:items-center">
-              <div><h3 className="font-bold text-white">Detalle del periodo</h3><p className="mt-1 text-xs text-slate-500">Trazabilidad por fecha, empleado, proceso y material.</p></div>
+              <div><h3 className="text-xl font-semibold text-white">Detalle del periodo</h3><p className="mt-1 text-xs text-slate-500">Trazabilidad por fecha, empleado, proceso y material.</p></div>
               <div className="flex flex-wrap items-center gap-3"><span className="badge-success">Neto: {totalDetalleAnalitica.toLocaleString('es-CO')} kg</span><button type="button" className="btn-secondary" aria-expanded={detalleAnaliticaExpanded} aria-controls="detalle-periodo-analitica" onClick={() => setDetalleAnaliticaExpanded((current) => !current)}><Icon name="chevronRight" className={`h-4 w-4 transition-transform ${detalleAnaliticaExpanded ? 'rotate-90' : ''}`} />{detalleAnaliticaExpanded ? 'Ocultar detalle' : 'Mostrar detalle'}</button></div>
             </div>
             {detalleAnaliticaExpanded && <div id="detalle-periodo-analitica">
