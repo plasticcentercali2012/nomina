@@ -18,7 +18,7 @@ create table if not exists public.configuracion_planta (
 );
 
 insert into public.configuracion_planta (clave, valor)
-values ('fecha_inicio_inventario', '2026-11-23')
+values ('fecha_inicio_inventario', '2026-11-28')
 on conflict (clave) do nothing;
 
 comment on table public.configuracion_planta is

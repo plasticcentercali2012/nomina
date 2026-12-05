@@ -1007,7 +1007,11 @@ export function AdminDashboardPage() {
   function getDetallesDelDia(empleadoId: string, fecha: string) {
     return registros
       .filter((item) => item.empleado_id === empleadoId && item.fecha === fecha)
-      .map((item) => `${item.proceso} ${materialDisplayNames[item.material]} ${formatWeight(item.peso_kg ?? 0)} kg`);
+      .map((item) => {
+        const kg = item.peso_kg ?? 0;
+        const tarifa = getTarifaRegistro(item);
+        return `${item.proceso} ${materialDisplayNames[item.material]} ${formatWeight(kg)} kg × ${formatCurrency(tarifa)} (${formatCurrency(kg * tarifa)})`;
+      });
   }
 
   /** Antes de imprimir avisa si alguna operación del empleado quedaría en $0 por falta de tarifa. */
@@ -1793,12 +1797,20 @@ export function AdminDashboardPage() {
   }
 
   const filasConsolidado = (() => {
+    const procesosPagadosPorKilo = new Set(catalogoProcesos.filter((proceso) => proceso.paga_por_kilo).map((proceso) => proceso.nombre));
     const filas = empleadosActivos.map((empleado) => {
       const esPlanta = esEmpleadoDePlanta(empleado);
       const dias = weekDates.map((iso) =>
         esPlanta ? 0 : registros.filter((item) => item.empleado_id === empleado.id && item.fecha === iso).reduce((sum, item) => sum + (item.peso_kg ?? 0), 0)
       );
-      return { empleado, esPlanta, dias, procesos: getProcesosPagadosEmpleado(empleado), resumenNomina: getResumenNominaEmpleado(empleado) };
+      const diasTarifas = weekDates.map((iso) => {
+        if (esPlanta) return [] as number[];
+        const tarifasDia = registros
+          .filter((item) => item.empleado_id === empleado.id && item.fecha === iso && procesosPagadosPorKilo.has(item.proceso) && (item.peso_kg ?? 0) > 0)
+          .map((item) => getTarifaRegistro(item));
+        return Array.from(new Set(tarifasDia));
+      });
+      return { empleado, esPlanta, dias, diasTarifas, procesos: getProcesosPagadosEmpleado(empleado), resumenNomina: getResumenNominaEmpleado(empleado) };
     });
     if (!consolidadoSort) return filas;
     const { key, dir } = consolidadoSort;
@@ -2457,20 +2469,33 @@ export function AdminDashboardPage() {
                 </tr>
               </thead>
               <tbody>
-                {filasConsolidado.map(({ empleado, esPlanta, dias, procesos, resumenNomina }) => {
+                {filasConsolidado.map(({ empleado, esPlanta, dias, diasTarifas, procesos, resumenNomina }) => {
                   return (
                     <tr key={empleado.id} className="border-b border-slate-800 hover:bg-slate-950/60">
                       <td className="px-4 py-3 text-slate-300">{procesos || '—'}</td>
                       <td className="px-4 py-3">{empleado.nombre}</td>
                       {dias.map((valor, index) => {
                     const detalles = getDetallesDelDia(empleado.id, weekDates[index]);
+                    const tarifasDia = diasTarifas[index] ?? [];
+                    const faltaTarifa = tarifasDia.length === 0 || tarifasDia.some((tarifa) => tarifa === 0);
                     return (
                       <td
                         key={`${empleado.id}-${index}`}
-                        className="px-4 py-3"
+                        className="px-3 py-3"
                         title={esPlanta ? 'Nómina fija de planta' : detalles.length ? detalles.join('\n') : 'Sin registros'}
                       >
-                        {esPlanta ? '—' : formatWeight(valor)}
+                        {esPlanta ? (
+                          '—'
+                        ) : valor > 0 ? (
+                          <span>
+                            {formatWeight(valor)} kg{' '}
+                            <span className={`text-xs whitespace-nowrap ${faltaTarifa ? 'text-amber-300' : 'text-emerald-300'}`}>
+                              ({tarifasDia.length ? tarifasDia.map((tarifa) => formatCurrency(tarifa)).join(' / ') : formatCurrency(0)})
+                            </span>
+                          </span>
+                        ) : (
+                          formatWeight(valor)
+                        )}
                       </td>
                     );
                   })}

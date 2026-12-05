@@ -204,6 +204,10 @@ function saldosVacios(): Record<InventarioPlanta, SaldoInventario> {
  * - Materiales que no continúan a peletizado (Termo): su aglutinado sale como venta de
  *   materia prima; no tienen "Por peletizar", "Desperdicio" ni "Por extruir".
  */
+/** Motivo con el que se registra el saldo inicial del control (ajuste que se muestra como "Inicio"). */
+export const MOTIVO_SALDO_INICIAL = 'Saldo inicial del control';
+export const esSaldoInicial = (ajuste: AjusteInventario) => ajuste.tipo === 'ajuste' && ajuste.motivo === MOTIVO_SALDO_INICIAL;
+
 export function calcularInventario(params: {
   registros: RegistroDiario[];
   movimientos: MovimientoPlanta[];
@@ -216,16 +220,25 @@ export function calcularInventario(params: {
   const { registros, movimientos, ajustes, fechaInicio, desde, hasta, materialContinua } = params;
   const enRango = (fecha: string) => fecha >= fechaInicio && fecha <= hasta;
 
-  // Inicio de cada inventario: fecha de inicio o primer registro de su etapa de entrada.
-  const primeraFecha = (etapa: EtapaPlanta) => movimientos
-    .filter((item) => item.etapa === etapa && item.fecha >= fechaInicio)
-    .reduce<string | null>((min, item) => (min === null || item.fecha < min ? item.fecha : min), null);
-  const inicioInventario: Record<InventarioPlanta, string | null> = {
-    por_picar: primeraFecha('recepcion'),
-    por_aglutinar: fechaInicio,
-    por_peletizar: fechaInicio,
-    desperdicio: fechaInicio,
-    por_extruir: primeraFecha('peletizado')
+  // Inicio de cada inventario: fecha de inicio o, para "Por picar" y "Por extruir",
+  // el primer camión / peletizado registrado DE ESE MATERIAL, o un ajuste (saldo inicial)
+  // hecho directamente a ese inventario, lo que ocurra primero.
+  const primeraFecha = new Map<string, string>();
+  const marcarInicio = (clave: string, fecha: string) => {
+    if (fecha < fechaInicio || fecha > hasta) return;
+    const actual = primeraFecha.get(clave);
+    if (!actual || fecha < actual) primeraFecha.set(clave, fecha);
+  };
+  movimientos.forEach((item) => marcarInicio(`${item.etapa}|${item.material}`, item.fecha));
+  ajustes.forEach((item) => {
+    if (item.tipo !== 'ajuste') return;
+    if (item.inventario === 'por_picar') marcarInicio(`recepcion|${item.material}`, item.fecha);
+    if (item.inventario === 'por_extruir') marcarInicio(`peletizado|${item.material}`, item.fecha);
+  });
+  const inicioInventario = (inventario: InventarioPlanta, material: string): string | null => {
+    if (inventario === 'por_picar') return primeraFecha.get(`recepcion|${material}`) ?? null;
+    if (inventario === 'por_extruir') return primeraFecha.get(`peletizado|${material}`) ?? null;
+    return fechaInicio;
   };
 
   const resultado: Record<string, InventarioMaterial> = {};
@@ -238,12 +251,12 @@ export function calcularInventario(params: {
   });
 
   /** Registra un movimiento en un inventario respetando su fecha de inicio. */
-  const aplicar = (material: string, inventario: InventarioPlanta, fecha: string, campo: 'entradas' | 'salidas' | 'merma' | 'ajuste', kilos: number) => {
-    const inicio = inicioInventario[inventario];
+  const aplicar = (material: string, inventario: InventarioPlanta, fecha: string, campo: 'entradas' | 'salidas' | 'merma' | 'ajuste', kilos: number, comoInicio = false) => {
+    const inicio = inicioInventario(inventario, material);
     if (inicio === null || fecha < inicio || !enRango(fecha)) return;
     const saldo = obtener(material).saldos[inventario];
     const signo = campo === 'entradas' || campo === 'ajuste' ? 1 : -1;
-    if (fecha < desde) saldo.inicial += signo * kilos;
+    if (fecha < desde || comoInicio) saldo.inicial += signo * kilos;
     else saldo[campo] += kilos;
   };
 
@@ -300,7 +313,8 @@ export function calcularInventario(params: {
         aplicar(ajuste.material, 'por_peletizar', ajuste.fecha, 'entradas', peso);
         break;
       case 'ajuste':
-        if (ajuste.inventario) aplicar(ajuste.material, ajuste.inventario, ajuste.fecha, 'ajuste', peso);
+        // El saldo inicial se muestra siempre como "Inicio", también en la primera semana.
+        if (ajuste.inventario) aplicar(ajuste.material, ajuste.inventario, ajuste.fecha, 'ajuste', peso, esSaldoInicial(ajuste));
         break;
     }
   });
@@ -308,7 +322,7 @@ export function calcularInventario(params: {
   Object.values(resultado).forEach((fila) => {
     (Object.keys(fila.saldos) as InventarioPlanta[]).forEach((inventario) => {
       const saldo = fila.saldos[inventario];
-      const inicio = inicioInventario[inventario];
+      const inicio = inicioInventario(inventario, fila.material);
       saldo.sinDatos = inicio === null || inicio > hasta;
       saldo.final = saldo.inicial + saldo.entradas - saldo.salidas - saldo.merma + saldo.ajuste;
     });
@@ -320,6 +334,8 @@ export function calcularInventario(params: {
 /** Suma los saldos de varios materiales. */
 export function sumarInventarios(filas: InventarioMaterial[]): InventarioMaterial {
   const total: InventarioMaterial = { material: 'TOTAL', continua: true, saldos: saldosVacios(), vendidoMateriaPrima: 0, sopladoAnadido: 0 };
+  // El total solo queda "sin datos" si NINGÚN material tiene datos en ese inventario.
+  const sinDatosPor = Object.fromEntries(INVENTARIOS.map((item) => [item.key, filas.length > 0])) as Record<InventarioPlanta, boolean>;
   filas.forEach((fila) => {
     (Object.keys(total.saldos) as InventarioPlanta[]).forEach((inventario) => {
       const destino = total.saldos[inventario];
@@ -330,10 +346,11 @@ export function sumarInventarios(filas: InventarioMaterial[]): InventarioMateria
       destino.merma += origen.merma;
       destino.ajuste += origen.ajuste;
       destino.final += origen.final;
-      destino.sinDatos = destino.sinDatos || origen.sinDatos;
+      sinDatosPor[inventario] &&= origen.sinDatos;
     });
     total.vendidoMateriaPrima += fila.vendidoMateriaPrima;
     total.sopladoAnadido += fila.sopladoAnadido;
   });
+  (Object.keys(total.saldos) as InventarioPlanta[]).forEach((inventario) => { total.saldos[inventario].sinDatos = sinDatosPor[inventario]; });
   return total;
 }

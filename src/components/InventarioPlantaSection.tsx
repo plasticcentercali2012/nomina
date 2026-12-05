@@ -320,6 +320,7 @@ export function InventarioPlantaSection({ rango, materiales, nombresMaterial, es
                 <input type="date" value={fechaInicioEdit} onChange={(event) => setFechaInicioEdit(event.target.value)} className="field w-auto py-2" />
                 <button type="button" onClick={() => void guardarFechaInicio()} disabled={guardando || !fechaInicioEdit || fechaInicioEdit === fechaInicio} className="btn-secondary btn-sm">Guardar</button>
               </div>
+              <span className="block max-w-64 text-xs text-slate-500">Solo para reiniciar el control. Para ver otra semana usa el periodo de Analítica.</span>
             </label>
           )}
           <button type="button" onClick={exportarCsv} disabled={!filas.length} className="btn-secondary">
@@ -331,7 +332,10 @@ export function InventarioPlantaSection({ rango, materiales, nombresMaterial, es
       {cargando ? (
         <p className="p-6 text-center text-sm text-slate-500">Calculando inventario…</p>
       ) : fechaInicio > rango.fin ? (
-        <p className="p-6 text-center text-sm text-slate-500">El periodo seleccionado es anterior al inicio del control ({fechaInicio}).</p>
+        <div className="p-6 text-center text-sm text-slate-400">
+          <p>El periodo seleccionado ({rango.inicio} a {rango.fin}) es anterior al inicio del control ({fechaInicio}).</p>
+          <p className="mt-1 text-slate-500">Para ver el inventario, cambia la <strong className="text-slate-300">fecha de referencia del periodo</strong> de Analítica (arriba) a {fechaInicio} o después. No cambies el <em>Inicio del control</em>.</p>
+        </div>
       ) : filas.length === 0 ? (
         <p className="p-6 text-center text-sm text-slate-500">No hay movimientos desde el inicio del control.</p>
       ) : (
@@ -381,7 +385,7 @@ export function InventarioPlantaSection({ rango, materiales, nombresMaterial, es
           <strong className="text-slate-200">Soplado:</strong> se añade en el aglutinado. De "Por aglutinar" sale el aglutinado menos el soplado (lo que vino del picado);
           a "Por peletizar" entra el aglutinado completo, porque el soplado sí son kilos que siguen al peletizado y la extrusión.
         </p>
-        <p><strong className="text-slate-200">Por picar</strong> empieza a contar con el primer camión registrado, y <strong className="text-slate-200">Por extruir</strong> con el primer peletizado. Lo procesado antes venía de material que ya estaba en bodega.</p>
+        <p><strong className="text-slate-200">Por picar</strong> empieza a contar, para cada material, con su primer camión o su saldo inicial, y <strong className="text-slate-200">Por extruir</strong> con el primer peletizado. Lo procesado antes venía de material que ya estaba en bodega.</p>
         <p><strong className="text-rose-300">Saldo negativo:</strong> salió más de lo que entró. Falta un registro de la etapa anterior, o el material es de antes del inicio del control. Se corrige registrando el dato que falta o con un ajuste.</p>
       </div>
 

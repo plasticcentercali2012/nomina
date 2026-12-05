@@ -34,19 +34,23 @@ Esto se configura por material en **Configuración de tarifas → Materiales** c
 
 ## 1. Antes de empezar (una sola vez)
 
-Aplica en Supabase (SQL Editor) estas tres migraciones, en este orden:
+Aplica en Supabase (SQL Editor) estas cinco migraciones, en este orden:
 
 ```
 supabase/migrations/20261128120000_movimientos_planta.sql
 supabase/migrations/20261128130000_soplado_por_material.sql
 supabase/migrations/20261128140000_inventario_planta.sql
+supabase/migrations/20261128150000_saldo_inicial_inventario.sql
+supabase/migrations/20261128160000_inicio_control_lunes.sql
 ```
 
 | Migración | Qué hace |
 |---|---|
 | `movimientos_planta` | Crea la tabla de camión, peletizado y extrusión. Agrega a los materiales la opción **Continúa a peletizado** y la desactiva para Termo (código `T` o nombre "Termo"). El encargado solo puede registrar camión y peletizado del día. |
 | `soplado_por_material` | Permite **un soplado por día y por material**. Hasta aplicarla, la base de datos solo acepta un soplado por día. |
-| `inventario_planta` | Crea la fecha de inicio del control (por defecto **2026-11-23**) y la tabla de merma, desperdicio y ajustes. |
+| `inventario_planta` | Crea la fecha de inicio del control (por defecto **2026-11-28**) y la tabla de merma, desperdicio y ajustes. |
+| `saldo_inicial_inventario` | Arranca el inventario en cero el **2026-11-29** con un saldo inicial: Por picar Mono 556 y Policolor 535 (camión del 28/11); Por aglutinar Termo 16 y Mono Limpio 54. Lo registrado antes no cuenta. |
+| `inicio_control_lunes` | Mueve el inicio del control y el saldo inicial al **lunes 2026-11-30**, porque la semana empieza el lunes. El saldo inicial se ve como **Inicio** de esa semana. |
 
 Si no se aplican, la nómina sigue funcionando igual; las secciones nuevas muestran un aviso.
 
@@ -208,8 +212,8 @@ Muestra **qué queda en cada punto del proceso** al cierre del periodo y lo **ar
 **Fórmula:** `Inicio + entró − salió − merma ± ajustes = saldo final`.
 
 **Reglas:**
-1. **Fecha de inicio del control:** todo se acumula desde esa fecha (por defecto **2026-11-23**, el lunes de la semana en que empezó el control, para no perder lo de esa semana). El admin la cambia arriba a la derecha (*Inicio del control*).
-2. **"Por picar" empieza con el primer camión registrado.** Lo que se picó antes salió de material que ya estaba en bodega, así que no genera negativos. Igual, **"Por extruir" empieza con el primer peletizado**.
+1. **Fecha de inicio del control:** todo se acumula desde esa fecha (**lunes 2026-11-30**: el inventario arrancó en cero con un *saldo inicial*, que se ve como *Inicio* de esa semana; lo registrado antes no cuenta). Para ver otra semana se cambia el periodo de Analítica, no esta fecha. El admin la cambia arriba a la derecha (*Inicio del control*).
+2. **"Por picar" empieza, para cada material, con su primer camión registrado.** Un material sin camiones muestra *Sin camiones aún*. Un **ajuste** a "Por picar" o "Por extruir" (por ejemplo, el saldo inicial) también lo hace empezar. Lo que se picó antes salió de material que ya estaba en bodega, así que no genera negativos. Igual, **"Por extruir" empieza con el primer peletizado**.
 3. **Soplado:** es material que se **añade** en el aglutinado. En nómina se descuenta (no se paga), pero físicamente son kilos que siguen al peletizado y la extrusión. Por eso:
    - de "Por aglutinar" sale *aglutinado − soplado*, que es lo que vino del picado;
    - a "Por peletizar" entra el *aglutinado completo*.
