@@ -2079,7 +2079,7 @@ export function AdminDashboardPage() {
         </div>
 
         <nav aria-label="Módulos del dashboard" className="card p-2">
-          <div className={`grid gap-1 ${isGerencial ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
+          <div className={`grid gap-1 ${isGerencial ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2 sm:grid-cols-5'}`}>
             {([
               { key: 'consolidado', label: 'Control de proceso', icon: 'grid', soloAdmin: false },
               { key: 'gestion', label: 'Gestión de proceso', icon: 'users', soloAdmin: true },
@@ -2097,6 +2097,16 @@ export function AdminDashboardPage() {
                 <span className="truncate"><span className="hidden lg:inline">{index + 1}. </span>{tab.label}</span>
               </button>
             ))}
+            <a
+              href="/plantilla-semanal.html"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex items-center justify-center gap-2 rounded-xl border-0 bg-transparent px-3 py-2.5 text-xs font-semibold text-slate-400 transition hover:bg-slate-800/70 hover:text-white sm:text-sm"
+              title="Abrir plantilla semanal en blanco para imprimir o guardar en PDF"
+            >
+              <Icon name="printer" className="h-4 w-4 shrink-0" />
+              <span className="truncate"><span className="hidden lg:inline">{isGerencial ? '3. ' : '5. '}</span>Plantilla semanal</span>
+            </a>
           </div>
         </nav>
 
@@ -2557,6 +2567,16 @@ export function AdminDashboardPage() {
                 >
                   Exportar CSV semanal
                 </button>
+                <a
+                  href="/plantilla-semanal.html"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn-secondary inline-flex items-center gap-1.5"
+                  title="Abrir plantilla semanal en blanco para imprimir"
+                >
+                  <Icon name="printer" className="h-4 w-4" />
+                  Plantilla semanal
+                </a>
                 <button
                   type="button"
                   onClick={() => setPrinterDialogOpen(true)}

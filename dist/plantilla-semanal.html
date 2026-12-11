@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Plantilla Semanal Oficio - Picadores y Aglutinado</title>
+  <style>
+    @page {
+      size: 330mm 216mm;
+      margin: 0;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: Arial, Helvetica, sans-serif;
+      color: #111827;
+      background: #e5e7eb;
+    }
+
+    .toolbar {
+      max-width: 1220px;
+      margin: 0 auto 14px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      background: #ffffff;
+      border: 1px solid #d1d5db;
+      border-radius: 10px;
+      padding: 10px 14px;
+    }
+
+    .toolbar p {
+      margin: 0;
+      font-size: 13px;
+      color: #374151;
+    }
+
+    .toolbar-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .toolbar button {
+      border: 1px solid #cbd5e1;
+      background: #f8fafc;
+      color: #0f172a;
+      border-radius: 8px;
+      padding: 7px 12px;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .toolbar button.active {
+      background: #0f172a;
+      color: #ffffff;
+      border-color: #0f172a;
+    }
+
+    .toolbar button.print-btn {
+      background: #0284c7;
+      color: #ffffff;
+      border-color: #0284c7;
+      padding: 8px 16px;
+    }
+
+    .toolbar button.print-btn:hover {
+      background: #0369a1;
+    }
+
+    .sheet {
+      max-width: 1220px;
+      margin: 0 auto 18px;
+      background: #ffffff;
+      padding: 14px 18px;
+      border: 1px solid #d1d5db;
+      border-radius: 8px;
+    }
+
+    .sheet.hidden-sheet {
+      display: none;
+    }
+
+    .sheet + .sheet {
+      page-break-before: always;
+      break-before: page;
+    }
+
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      border-bottom: 2px solid #111827;
+      padding-bottom: 6px;
+      margin-bottom: 8px;
+      gap: 16px;
+    }
+
+    .header h1 {
+      margin: 0;
+      font-size: 16px;
+      letter-spacing: 0.4px;
+      text-transform: uppercase;
+    }
+
+    .header .subtitle {
+      margin: 2px 0 0;
+      font-size: 10.5px;
+      color: #374151;
+    }
+
+    .date-box {
+      font-size: 11.5px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .date-line {
+      display: inline-block;
+      border-bottom: 1px solid #111827;
+      min-width: 85px;
+      height: 13px;
+      margin: 0 4px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+    }
+
+    th,
+    td {
+      border: 1.5px solid #111827;
+      padding: 0;
+      font-size: 11px;
+      vertical-align: top;
+    }
+
+    th {
+      background: #f3f4f6;
+      padding: 5px 4px;
+      text-align: center;
+      font-weight: 700;
+      line-height: 1.2;
+      vertical-align: middle;
+    }
+
+    th .day-date {
+      display: block;
+      margin-top: 2px;
+      font-size: 9.5px;
+      font-weight: 400;
+      color: #4b5563;
+    }
+
+    .col-name {
+      width: 135px;
+    }
+
+    .col-total {
+      width: 78px;
+    }
+
+    .name-cell {
+      padding: 6px;
+      font-size: 10px;
+      color: #6b7280;
+    }
+
+    .name-cell .block-title {
+      display: block;
+      font-size: 10.5px;
+      font-weight: 700;
+      color: #111827;
+      margin-bottom: 4px;
+    }
+
+    .name-cell .block-sub {
+      display: block;
+      font-size: 9px;
+      color: #4b5563;
+      margin-bottom: 10px;
+    }
+
+    .name-cell .pair-line {
+      margin-top: 26px;
+      border-top: 1px dashed #9ca3af;
+      padding-top: 4px;
+      font-size: 9.5px;
+      color: #374151;
+    }
+
+    .day-cell {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .day-names {
+      border-bottom: 1px solid #9ca3af;
+      background: #fafafa;
+      padding: 2px 4px;
+      font-size: 8.5px;
+      color: #374151;
+    }
+
+    .day-name-line {
+      display: flex;
+      align-items: flex-end;
+      height: 14px;
+      border-bottom: 1px dotted #9ca3af;
+      margin-bottom: 2px;
+    }
+
+    .day-name-line:last-child {
+      margin-bottom: 0;
+    }
+
+    .sub-header {
+      display: grid;
+      grid-template-columns: 38% 62%;
+      border-bottom: 1px solid #9ca3af;
+      background: #f9fafb;
+      font-size: 8.5px;
+      font-weight: 700;
+      text-align: center;
+      color: #4b5563;
+      padding: 1px 0;
+    }
+
+    .sub-header span:first-child {
+      border-right: 1px solid #d1d5db;
+    }
+
+    .entry-line {
+      display: grid;
+      grid-template-columns: 38% 62%;
+      height: 15px;
+      border-bottom: 1px dashed #cbd5e1;
+    }
+
+    #sheet-aglutinado .entry-line {
+      height: 17px;
+    }
+
+    .entry-line:last-child {
+      border-bottom: none;
+    }
+
+    .entry-line span:first-child {
+      border-right: 1px solid #e2e8f0;
+    }
+
+    .total-cell {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+
+    .total-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 4px;
+      height: 22px;
+      border-bottom: 1px dashed #cbd5e1;
+      font-size: 9px;
+      color: #4b5563;
+    }
+
+    .total-line:last-child {
+      border-bottom: none;
+    }
+
+    .soplado-box {
+      margin-top: 8px;
+      border: 1.5px solid #111827;
+    }
+
+    .soplado-title {
+      background: #f3f4f6;
+      border-bottom: 1px solid #111827;
+      padding: 4px 8px;
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+
+    .soplado-grid {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+    }
+
+    .soplado-day {
+      border-right: 1px solid #111827;
+      min-height: 44px;
+      padding: 3px 5px;
+      font-size: 9.5px;
+    }
+
+    .soplado-day:last-child {
+      border-right: none;
+    }
+
+    .soplado-day strong {
+      display: block;
+      border-bottom: 1px dashed #cbd5e1;
+      padding-bottom: 2px;
+      margin-bottom: 14px;
+      font-size: 9.5px;
+    }
+
+    .footer-notes {
+      margin-top: 8px;
+      display: grid;
+      grid-template-columns: 2fr 1fr;
+      gap: 10px;
+      font-size: 10px;
+    }
+
+    .note-box {
+      border: 1.5px solid #111827;
+      padding: 5px 8px;
+      min-height: 36px;
+    }
+
+    .note-box strong {
+      display: block;
+      font-size: 9.5px;
+      text-transform: uppercase;
+      margin-bottom: 2px;
+    }
+
+    @media print {
+      body {
+        padding: 0;
+        background: #ffffff;
+      }
+
+      .toolbar {
+        display: none;
+      }
+
+      .sheet {
+        max-width: none;
+        width: 330mm;
+        height: 216mm;
+        margin: 0;
+        border: none;
+        border-radius: 0;
+        padding: 14mm 8mm 8mm 16mm;
+      }
+
+      .sheet.hidden-sheet {
+        display: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <p>Formato <strong>Oficio horizontal</strong> en 2 hojas separadas (sin nombres ni materiales prellenados, con múltiples renglones por día).</p>
+    <div class="toolbar-actions">
+      <button type="button" onclick="volverAlAplicativo()">← Volver al aplicativo</button>
+      <button type="button" class="active" data-view="all" onclick="setView('all', this)">Ambas hojas</button>
+      <button type="button" data-view="picadores" onclick="setView('picadores', this)">Solo Picadores</button>
+      <button type="button" data-view="aglutinado" onclick="setView('aglutinado', this)">Solo Aglutinado</button>
+      <button type="button" class="print-btn" onclick="window.print()">Imprimir plantilla</button>
+    </div>
+  </div>
+
+  <!-- HOJA 1: PICADORES -->
+  <div id="sheet-picadores" class="sheet">
+    <header class="header">
+      <div>
+        <h1>Planilla Semanal — Picadores</h1>
+        <p class="subtitle">
+          Anotar en cada renglón el material (<strong>M</strong> = Mono · <strong>T</strong> = Termo · <strong>P</strong> = Policolor) y el peso en kg (Ej: <em>P = 29</em>, <em>M = 42</em>).
+        </p>
+      </div>
+      <div class="date-box">
+        Semana del <span class="date-line"></span> al <span class="date-line"></span>
+      </div>
+    </header>
+
+    <table>
+      <thead>
+        <tr>
+          <th class="col-name">Nombre</th>
+          <th>Lunes<span class="day-date">Fecha: ____/____</span></th>
+          <th>Martes<span class="day-date">Fecha: ____/____</span></th>
+          <th>Miércoles<span class="day-date">Fecha: ____/____</span></th>
+          <th>Jueves<span class="day-date">Fecha: ____/____</span></th>
+          <th>Viernes<span class="day-date">Fecha: ____/____</span></th>
+          <th>Sábado<span class="day-date">Fecha: ____/____</span></th>
+          <th class="col-total">Total kg</th>
+        </tr>
+      </thead>
+      <tbody id="picadores-rows"></tbody>
+    </table>
+  </div>
+
+  <!-- HOJA 2: AGLUTINADO -->
+  <div id="sheet-aglutinado" class="sheet">
+    <header class="header">
+      <div>
+        <h1>Planilla Semanal — Aglutinado</h1>
+        <p class="subtitle">
+          Anotar en cada renglón el material aglutinado y el peso en kg (se pueden registrar varios materiales por día).
+        </p>
+      </div>
+      <div class="date-box">
+        Semana del <span class="date-line"></span> al <span class="date-line"></span>
+      </div>
+    </header>
+
+    <table>
+      <thead>
+        <tr>
+          <th class="col-name">Proceso</th>
+          <th>Lunes<span class="day-date">Fecha: ____/____</span></th>
+          <th>Martes<span class="day-date">Fecha: ____/____</span></th>
+          <th>Miércoles<span class="day-date">Fecha: ____/____</span></th>
+          <th>Jueves<span class="day-date">Fecha: ____/____</span></th>
+          <th>Viernes<span class="day-date">Fecha: ____/____</span></th>
+          <th>Sábado<span class="day-date">Fecha: ____/____</span></th>
+          <th class="col-total">Total kg</th>
+        </tr>
+      </thead>
+      <tbody id="aglutinado-rows"></tbody>
+    </table>
+
+    <div class="soplado-box">
+      <div class="soplado-title">Soplado diario (Material / kg)</div>
+      <div class="soplado-grid">
+        <div class="soplado-day"><strong>Lunes</strong></div>
+        <div class="soplado-day"><strong>Martes</strong></div>
+        <div class="soplado-day"><strong>Miércoles</strong></div>
+        <div class="soplado-day"><strong>Jueves</strong></div>
+        <div class="soplado-day"><strong>Viernes</strong></div>
+        <div class="soplado-day"><strong>Sábado</strong></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    function buildDayCell(linesCount, leftLabel, rightLabel, nameLabels) {
+      let html = '<div class="day-cell">';
+      if (nameLabels && nameLabels.length) {
+        html += '<div class="day-names">';
+        nameLabels.forEach(function (label) {
+          html += '<div class="day-name-line"><span>' + label + '</span></div>';
+        });
+        html += '</div>';
+      }
+      html += '<div class="sub-header"><span>' + leftLabel + '</span><span>' + rightLabel + '</span></div>';
+      for (let i = 0; i < linesCount; i += 1) {
+        html += '<div class="entry-line"><span></span><span></span></div>';
+      }
+      html += '</div>';
+      return html;
+    }
+
+    (function renderSheets() {
+      const picadoresBody = document.getElementById('picadores-rows');
+      const aglutinadoBody = document.getElementById('aglutinado-rows');
+
+      // 6 filas de Picadores, 6 renglones por día cada una (aprovecha toda la hoja Oficio horizontal).
+      for (let row = 1; row <= 6; row += 1) {
+        const tr = document.createElement('tr');
+        let cells = '<td class="name-cell">#' + row + '</td>';
+        for (let d = 0; d < 6; d += 1) {
+          cells += '<td>' + buildDayCell(6, 'M / T / P', 'Peso kg') + '</td>';
+        }
+        cells +=
+          '<td><div class="total-cell">' +
+          '<div class="total-line"><span>M:</span></div>' +
+          '<div class="total-line"><span>T:</span></div>' +
+          '<div class="total-line"><span>P:</span></div>' +
+          '<div class="total-line"><strong>Tot:</strong></div>' +
+          '</div></td>';
+        tr.innerHTML = cells;
+        picadoresBody.appendChild(tr);
+      }
+
+      // 2 bloques amplios en Aglutinado con nombres por día:
+      // 1) Aglutinado y Lavado: 2 espacios de nombre por día (Aglut. y Lav.) + 13 renglones
+      // 2) Solo Aglutinado (Retal, Termo, Limpio): 1 espacio de nombre por día (Aglut.) + 12 renglones
+      const bloquesAglutinado = [
+        {
+          etiquetaHtml:
+            '<span class="block-title">1. Aglutinado y Lavado</span>' +
+            '<span class="block-sub">2 personas por día (Aglutinador y Lavador)</span>',
+          nameLabels: ['Aglut.:', 'Lav.:'],
+          renglones: 13,
+        },
+        {
+          etiquetaHtml:
+            '<span class="block-title">2. Solo Aglutinado</span>' +
+            '<span class="block-sub">Retal · Termo · Limpio (1 persona por día)</span>',
+          nameLabels: ['Aglut.:'],
+          renglones: 12,
+        },
+      ];
+
+      bloquesAglutinado.forEach(function (bloque) {
+        const tr = document.createElement('tr');
+        let cells = '<td class="name-cell">' + bloque.etiquetaHtml + '</td>';
+        for (let d = 0; d < 6; d += 1) {
+          cells += '<td>' + buildDayCell(bloque.renglones, 'Material', 'Peso kg', bloque.nameLabels) + '</td>';
+        }
+        cells +=
+          '<td><div class="total-cell">' +
+          '<div class="total-line"><span>Tot:</span></div>' +
+          '</div></td>';
+        tr.innerHTML = cells;
+        aglutinadoBody.appendChild(tr);
+      });
+    })();
+
+    function volverAlAplicativo() {
+      if (window.opener && !window.opener.closed) {
+        window.close();
+        return;
+      }
+      if (window.history.length > 1) {
+        window.history.back();
+        return;
+      }
+      window.location.href = '/';
+    }
+
+    function setView(view, btn) {
+      document.querySelectorAll('.toolbar-actions button[data-view]').forEach(function (el) {
+        el.classList.remove('active');
+      });
+      btn.classList.add('active');
+
+      const picadores = document.getElementById('sheet-picadores');
+      const aglutinado = document.getElementById('sheet-aglutinado');
+      picadores.classList.toggle('hidden-sheet', view === 'aglutinado');
+      aglutinado.classList.toggle('hidden-sheet', view === 'picadores');
+    }
+  </script>
+</body>
+</html>

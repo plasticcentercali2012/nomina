@@ -446,9 +446,21 @@ export function CargaDiariaPage() {
                 <h2 className="mt-1 text-2xl font-bold tracking-tight text-white sm:text-3xl">¿Qué vas a registrar?</h2>
                 <p className="mt-1 text-sm text-slate-400">Elige una opción. Todo se registra con la fecha de hoy.</p>
               </div>
-              <div className="card flex items-center gap-3 px-4 py-3">
-                <Icon name="calendar" className="h-5 w-5 text-sky-400" />
-                <span className="text-sm font-semibold capitalize text-white">{fechaLarga}</span>
+              <div className="flex flex-wrap items-center gap-3">
+                <a
+                  href="/plantilla-semanal.html"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn-secondary inline-flex items-center gap-2"
+                  title="Abrir plantilla semanal en blanco para imprimir o guardar en PDF"
+                >
+                  <Icon name="printer" className="h-4 w-4" />
+                  <span>Plantilla semanal</span>
+                </a>
+                <div className="card flex items-center gap-3 px-4 py-3">
+                  <Icon name="calendar" className="h-5 w-5 text-sky-400" />
+                  <span className="text-sm font-semibold capitalize text-white">{fechaLarga}</span>
+                </div>
               </div>
             </div>
             <nav className="grid gap-4 sm:grid-cols-2" aria-label="Menú de carga diaria">
