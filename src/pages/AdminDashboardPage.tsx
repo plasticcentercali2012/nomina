@@ -16,6 +16,7 @@ import { formatWeight, parseWeight } from '../lib/weight';
 import { ControlPlantaPanel } from '../components/ControlPlantaPanel';
 import { ETAPAS_CICLO, agruparCiclo, kilosVacios, materialContinuaPeletizado, sumarKilos } from '../lib/controlPlanta';
 import { InventarioPlantaSection } from '../components/InventarioPlantaSection';
+import { DENOMINACIONES_COP, PaymentVerificationModal, TrazaPago, loadCajaInicial, loadTrazasPago, saveCajaInicial, saveTrazaPago } from '../components/PaymentVerificationModal';
 
 const diasSemana = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'] as const;
 const diasSemanaRecibo = ['Lunes', 'Martes', 'Miercoles', 'Jueves', 'Viernes', 'Sabado'] as const;
@@ -81,6 +82,20 @@ function ordenProcesoResumen(proceso: string) {
   if (aglutinado) return 2;
   if (n.includes('servic')) return 4;
   return 5;
+}
+
+function ordenProcesoConsolidado(proceso: string) {
+  const n = proceso.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+  if (n.includes('picad')) return 0;
+  const lavado = n.includes('lav');
+  const aglutinado = n.includes('aglut') || n.includes('aglit');
+  if (lavado && !aglutinado) return 1;
+  if (lavado && aglutinado) return 2;
+  if (aglutinado) return 3;
+  if (n.includes('pelet')) return 4;
+  if (n.includes('extru')) return 5;
+  if (n.includes('encarg')) return 6;
+  return 7;
 }
 
 function nombreProcesoRecibo(proceso: string) {
@@ -186,6 +201,9 @@ export function AdminDashboardPage() {
   const [observacionesTicket, setObservacionesTicket] = useState<Record<string, string>>({});
   const [editingObservationEmployee, setEditingObservationEmployee] = useState<Empleado | null>(null);
   const [observationDraft, setObservationDraft] = useState('');
+  const [payingEmployee, setPayingEmployee] = useState<Empleado | null>(null);
+  const [trazasPago, setTrazasPago] = useState<Record<string, TrazaPago>>(() => loadTrazasPago());
+  const [cajaInicialPorSemana, setCajaInicialPorSemana] = useState<Record<string, Record<number, number>>>(() => loadCajaInicial());
   const [printerDialogOpen, setPrinterDialogOpen] = useState(false);
   const [confirmAction, setConfirmAction] = useState<null | {
     title: string;
@@ -1014,11 +1032,47 @@ export function AdminDashboardPage() {
       });
   }
 
-  /** Antes de imprimir avisa si alguna operación del empleado quedaría en $0 por falta de tarifa. */
-  function solicitarImpresionComprobante(empleado: Empleado) {
-    if (printingEmployeeId) return;
+  const semanaKeyCaja = weekDates[0] ?? semanaInicio;
+  const cajaInicialSemana = cajaInicialPorSemana[semanaKeyCaja] ?? {};
+  const { totalCajaInicial, totalPagadoEfectivoSemana, usadosPorDenominacion } = useMemo(() => {
+    const totalInicial = DENOMINACIONES_COP.reduce(
+      (sum, item) => sum + item.valor * (cajaInicialSemana[item.valor] ?? 0),
+      0
+    );
+    const usados: Record<number, number> = {};
+    let pagadoEfectivo = 0;
+    const prefix = `${semanaKeyCaja}:`;
+    Object.entries(trazasPago).forEach(([key, traza]) => {
+      if (!key.startsWith(prefix)) return;
+      pagadoEfectivo += traza.efectivo ?? 0;
+      Object.entries(traza.denominaciones ?? {}).forEach(([denom, qty]) => {
+        const valor = Number(denom);
+        usados[valor] = (usados[valor] ?? 0) + (qty ?? 0);
+      });
+    });
+    return {
+      totalCajaInicial: totalInicial,
+      totalPagadoEfectivoSemana: pagadoEfectivo,
+      usadosPorDenominacion: usados,
+    };
+  }, [cajaInicialSemana, semanaKeyCaja, trazasPago]);
+
+  function handleUpdateCajaDenominacion(valor: number, cantidad: number) {
+    const clean = Math.max(0, Math.floor(Number.isFinite(cantidad) ? cantidad : 0));
+    const nextDenominaciones = { ...cajaInicialSemana };
+    if (clean > 0) nextDenominaciones[valor] = clean;
+    else delete nextDenominaciones[valor];
+    setCajaInicialPorSemana(saveCajaInicial(semanaKeyCaja, nextDenominaciones));
+  }
+
+  function handleLimpiarCajaSemana() {
+    setCajaInicialPorSemana(saveCajaInicial(semanaKeyCaja, {}));
+  }
+
+  function getSinTarifaEmpleado(empleado: Empleado) {
+    if (esEmpleadoDePlanta(empleado)) return [];
     const procesosPagadosPorKilo = new Set(catalogoProcesos.filter((proceso) => proceso.paga_por_kilo).map((proceso) => proceso.nombre));
-    const sinTarifa = esEmpleadoDePlanta(empleado) ? [] : Array.from(new Set(
+    return Array.from(new Set(
       registros
         .filter((item) => item.empleado_id === empleado.id && weekDates.includes(item.fecha) && procesosPagadosPorKilo.has(item.proceso))
         .filter((item) => getTarifaRegistro(item) === 0)
@@ -1027,21 +1081,16 @@ export function AdminDashboardPage() {
           return `${item.proceso} - ${item.es_ajuste_soplado ? 'Soplado ' : ''}${materialDisplayNames[material] ?? material}`;
         })
     ));
-    if (!sinTarifa.length) {
-      void imprimirComprobanteNativo(empleado);
-      return;
-    }
-    setConfirmAction({
-      title: 'Falta configurar tarifas',
-      description: `${empleado.nombre} tiene operaciones sin tarifa que saldrían en $0: ${sinTarifa.join(', ')}. Configúralas en "Configuración de tarifas" antes de imprimir, o imprime de todas formas.`,
-      confirmLabel: 'Imprimir de todas formas',
-      variant: 'danger',
-      run: () => imprimirComprobanteNativo(empleado)
-    });
   }
 
-  async function imprimirComprobanteNativo(empleado: Empleado) {
+  /** Abre el modal de verificación de pago (denominaciones o transferencia) antes de imprimir. */
+  function solicitarImpresionComprobante(empleado: Empleado) {
     if (printingEmployeeId) return;
+    setPayingEmployee(empleado);
+  }
+
+  async function imprimirComprobanteNativo(empleado: Empleado, traza?: TrazaPago): Promise<boolean> {
+    if (printingEmployeeId) return false;
     setPrintingEmployeeId(empleado.id);
     try {
       const procesosPagadosPorKilo = new Set(catalogoProcesos.filter((proceso) => proceso.paga_por_kilo).map((proceso) => proceso.nombre));
@@ -1181,6 +1230,45 @@ export function AdminDashboardPage() {
         .separator('=')
         .align(0);
 
+      // Traza de forma de pago (efectivo con billetes/monedas, transferencia o mixto).
+      if (traza) {
+        const metodoLabel =
+          traza.metodo === 'efectivo' ? 'Efectivo' : traza.metodo === 'transferencia' ? 'Transferencia' : 'Mixto';
+        receipt.bold(true).line(`FORMA DE PAGO: ${metodoLabel}`).bold(false);
+        if (traza.transferencia > 0) {
+          receipt.line(fitColumns('Transferencia', dinero(traza.transferencia)));
+          if (traza.referencia) {
+            receipt.wrapped(`Ref: ${traza.referencia}`);
+          }
+        }
+        if (traza.efectivo > 0) {
+          const billetesUsados = DENOMINACIONES_COP.filter((item) => item.tipo === 'billete' && (traza.denominaciones[item.valor] ?? 0) > 0);
+          const monedasUsadas = DENOMINACIONES_COP.filter((item) => item.tipo === 'moneda' && (traza.denominaciones[item.valor] ?? 0) > 0);
+          receipt.line(fitColumns('Efectivo', dinero(traza.efectivo)));
+          if (billetesUsados.length) {
+            receipt.line('Billetes:');
+            billetesUsados.forEach((item) => {
+              const qty = traza.denominaciones[item.valor] ?? 0;
+              receipt.line(fitColumns(`  ${qty} x ${dinero(item.valor)}`, dinero(qty * item.valor)));
+            });
+          }
+          if (monedasUsadas.length) {
+            receipt.line('Monedas:');
+            monedasUsadas.forEach((item) => {
+              const qty = traza.denominaciones[item.valor] ?? 0;
+              receipt.line(fitColumns(`  ${qty} x ${dinero(item.valor)}`, dinero(qty * item.valor)));
+            });
+          }
+        }
+        const totalRecibido = traza.efectivo + traza.transferencia;
+        const excedente = totalRecibido - traza.totalPagar;
+        receipt.line(fitColumns('Total recibido', dinero(totalRecibido)));
+        if (excedente > 0) {
+          receipt.line(fitColumns('Excedente / Cambio', dinero(excedente)));
+        }
+        receipt.line(fitColumns('Verificado', formatReceiptDateTime(new Date(traza.pagadoAt)))).separator();
+      }
+
       // Observación al final, solo si existe; si no, el comprobante termina en el total.
       const observacion = observacionesTicket[empleado.id]?.trim();
       if (observacion) {
@@ -1190,8 +1278,10 @@ export function AdminDashboardPage() {
       const printer = await printEscPos(receipt.finish(), `Nómina - ${empleado.nombre}`);
       setQzPrinterName(printer);
       notify('success', `Comprobante enviado a ${printer}.`);
+      return true;
     } catch (error) {
       notify('error', error instanceof Error ? error.message : 'No se pudo imprimir el comprobante.');
+      return false;
     } finally {
       setPrintingEmployeeId('');
     }
@@ -1812,7 +1902,13 @@ export function AdminDashboardPage() {
       });
       return { empleado, esPlanta, dias, diasTarifas, procesos: getProcesosPagadosEmpleado(empleado), resumenNomina: getResumenNominaEmpleado(empleado) };
     });
-    if (!consolidadoSort) return filas;
+    if (!consolidadoSort) {
+      return [...filas].sort(
+        (a, b) =>
+          ordenProcesoConsolidado(a.procesos) - ordenProcesoConsolidado(b.procesos) ||
+          a.empleado.nombre.localeCompare(b.empleado.nombre, 'es', { sensitivity: 'base' })
+      );
+    }
     const { key, dir } = consolidadoSort;
     const valor = (fila: (typeof filas)[number]): string | number => {
       if (key === 'proceso') return fila.procesos;
@@ -1931,6 +2027,26 @@ export function AdminDashboardPage() {
             </section>
           </div>
         )}
+        <PaymentVerificationModal
+          open={Boolean(payingEmployee)}
+          empleado={payingEmployee}
+          semanaLabel={`${formatReceiptDayMonth(weekDates[0] ?? '')} al ${formatReceiptDate(weekDates[weekDates.length - 1] ?? '')}`}
+          totalPagar={payingEmployee ? getResumenNominaEmpleado(payingEmployee).totalPagar : 0}
+          sinTarifa={payingEmployee ? getSinTarifaEmpleado(payingEmployee) : []}
+          trazaExistente={payingEmployee && weekDates[0] ? trazasPago[`${weekDates[0]}:${payingEmployee.id}`] : undefined}
+          printing={Boolean(printingEmployeeId)}
+          onClose={() => setPayingEmployee(null)}
+          onConfirmAndPrint={async (traza) => {
+            if (!payingEmployee) return;
+            const semanaKey = weekDates[0] ?? semanaInicio;
+            const nextTrazas = saveTrazaPago(semanaKey, payingEmployee.id, traza);
+            setTrazasPago(nextTrazas);
+            const ok = await imprimirComprobanteNativo(payingEmployee, traza);
+            if (ok) {
+              setPayingEmployee(null);
+            }
+          }}
+        />
         <PrinterDialog
           open={printerDialogOpen}
           onClose={() => setPrinterDialogOpen(false)}
@@ -2453,6 +2569,79 @@ export function AdminDashboardPage() {
               </div>
             </div>
             </div>
+            <div className={`${consolidadoSemanalExpanded ? 'block' : 'hidden'} border-t border-slate-800 bg-slate-950/50 px-5 py-4 sm:px-6`}>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-sky-300">Control de efectivo en caja</p>
+                  <p className="text-xs text-slate-400">Ingresa la cantidad de billetes/monedas que te entregan; al pagar se descuenta automáticamente.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleLimpiarCajaSemana}
+                  className="text-xs font-semibold text-slate-400 underline-offset-2 hover:text-white hover:underline"
+                >
+                  Limpiar caja
+                </button>
+              </div>
+              <div className="flex flex-col gap-4 xl:flex-row xl:items-stretch xl:justify-between">
+                <div className="grid flex-1 grid-cols-3 gap-2 sm:grid-cols-6 lg:grid-cols-11">
+                  {DENOMINACIONES_COP.map((item) => {
+                    const inicial = cajaInicialSemana[item.valor] ?? 0;
+                    const usado = usadosPorDenominacion[item.valor] ?? 0;
+                    const quedan = inicial - usado;
+                    return (
+                      <label key={item.valor} className="flex flex-col rounded-xl border border-slate-800 bg-slate-900/80 p-2 text-center">
+                        <span className="text-[11px] font-semibold text-slate-300">{item.label}</span>
+                        <input
+                          type="number"
+                          min={0}
+                          value={inicial === 0 ? '' : inicial}
+                          placeholder="0"
+                          onFocus={(event) => event.target.select()}
+                          onChange={(event) => handleUpdateCajaDenominacion(item.valor, Number(event.target.value))}
+                          className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-1.5 py-1 text-center text-sm font-semibold text-white"
+                          aria-label={`Cantidad entregada de ${item.label}`}
+                        />
+                        <span
+                          className={`mt-1 text-[10px] font-medium ${
+                            quedan < 0 ? 'text-rose-300' : usado > 0 ? 'text-amber-300' : 'text-slate-500'
+                          }`}
+                          title={`Entregado: ${inicial} | Usado en pagos: ${usado}`}
+                        >
+                          Quedan: {quedan}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+                <div className="grid grid-cols-3 gap-2 xl:w-[390px] xl:shrink-0">
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-2.5">
+                    <p className="text-[11px] text-slate-400">Efectivo entregado</p>
+                    <p className="mt-1 text-sm font-bold text-white">{formatCurrency(totalCajaInicial)}</p>
+                  </div>
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-2.5">
+                    <p className="text-[11px] text-slate-400">Pagado efectivo</p>
+                    <p className="mt-1 text-sm font-bold text-amber-300">- {formatCurrency(totalPagadoEfectivoSemana)}</p>
+                  </div>
+                  <div
+                    className={`rounded-xl border p-2.5 ${
+                      totalCajaInicial - totalPagadoEfectivoSemana < 0
+                        ? 'border-rose-500/40 bg-rose-500/10'
+                        : 'border-emerald-500/40 bg-emerald-500/10'
+                    }`}
+                  >
+                    <p className="text-[11px] text-slate-300">Queda en caja</p>
+                    <p
+                      className={`mt-1 text-sm font-bold ${
+                        totalCajaInicial - totalPagadoEfectivoSemana < 0 ? 'text-rose-300' : 'text-emerald-300'
+                      }`}
+                    >
+                      {formatCurrency(totalCajaInicial - totalPagadoEfectivoSemana)}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
             <div className={`${consolidadoSemanalExpanded ? 'block' : 'hidden'} overflow-x-auto border-t border-slate-800`}>
             <table className="w-full min-w-[1550px] table-fixed border-collapse text-left text-sm">
               <thead>
@@ -2465,7 +2654,7 @@ export function AdminDashboardPage() {
                   {renderConsolidadoHeader('totalKg', 'Total kg', 'w-[95px] whitespace-normal px-3 py-3')}
                   {renderConsolidadoHeader('adicionales', 'Adicionales / préstamos', 'w-[160px] whitespace-normal px-3 py-3')}
                   {renderConsolidadoHeader('totalPagar', 'Total a pagar', 'w-[130px] whitespace-normal px-3 py-3')}
-                  <th className="w-[130px] whitespace-normal px-3 py-3 text-center">Acción</th>
+                  <th className="w-[155px] whitespace-normal px-3 py-3 text-center">Acción</th>
                 </tr>
               </thead>
               <tbody>
@@ -2521,13 +2710,25 @@ export function AdminDashboardPage() {
                           type="button"
                           onClick={() => solicitarImpresionComprobante(empleado)}
                           disabled={Boolean(printingEmployeeId)}
-                          className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-sky-500/30 bg-sky-500/10 text-sky-300 transition hover:border-sky-400/60 hover:bg-sky-500/20 hover:text-sky-200"
-                          title={`Imprimir comprobante de ${empleado.nombre}`}
-                          aria-label={`Imprimir comprobante de ${empleado.nombre}`}
+                          className={`inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition ${
+                            trazasPago[`${weekDates[0]}:${empleado.id}`]
+                              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:border-emerald-400/60 hover:bg-emerald-500/25'
+                              : 'border-sky-500/30 bg-sky-500/10 text-sky-300 hover:border-sky-400/60 hover:bg-sky-500/20 hover:text-sky-200'
+                          }`}
+                          title={(() => {
+                            const traza = trazasPago[`${weekDates[0]}:${empleado.id}`];
+                            if (!traza) return `Verificar pago e imprimir comprobante de ${empleado.nombre}`;
+                            const metodoLabel = traza.metodo === 'efectivo' ? 'Efectivo' : traza.metodo === 'transferencia' ? 'Transferencia' : 'Mixto';
+                            return `Pagado (${metodoLabel})${traza.referencia ? ` · Ref: ${traza.referencia}` : ''} · Clic para ver o reimprimir`;
+                          })()}
+                          aria-label={`Pagar e imprimir comprobante de ${empleado.nombre}`}
                         >
-                          {printingEmployeeId === empleado.id
-                            ? <span className="h-4 w-4 animate-spin rounded-full border-2 border-sky-300/30 border-t-sky-300" />
-                            : <Icon name="printer" className="h-5 w-5" />}
+                          {printingEmployeeId === empleado.id ? (
+                            <span className="h-4 w-4 animate-spin rounded-full border-2 border-sky-300/30 border-t-sky-300" />
+                          ) : (
+                            <Icon name="printer" className="h-4 w-4" />
+                          )}
+                          <span>{trazasPago[`${weekDates[0]}:${empleado.id}`] ? 'Pagado ✓' : 'Pagar'}</span>
                         </button>
                         </div>
                       </td>

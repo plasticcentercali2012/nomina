@@ -8,6 +8,7 @@ import { useAuth } from '../hooks/useAuth';
 import { Icon } from '../components/ui/Icon';
 import { LoadingScreen } from '../components/ui/LoadingScreen';
 import { Toast } from '../components/ui/Toast';
+import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { empleadoTieneEtapa, esProcesoPicado, etapaDelProceso, procesosPrincipalesEmpleado } from '../lib/productionFlow';
 import { formatWeight, parseWeight } from '../lib/weight';
 import { ControlPlantaPanel } from '../components/ControlPlantaPanel';
@@ -62,6 +63,11 @@ export function CargaDiariaPage() {
   /** Valores de corrección del soplado, por material de referencia. */
   const [sopladoEdit, setSopladoEdit] = useState<Record<string, string>>({});
   const [registros, setRegistros] = useState<RegistroDiario[]>([]);
+  const [editingRegistroId, setEditingRegistroId] = useState<string | null>(null);
+  const [editPesoDraft, setEditPesoDraft] = useState('');
+  const [editMaterialDraft, setEditMaterialDraft] = useState<Material>('');
+  const [savingRegistroId, setSavingRegistroId] = useState('');
+  const [confirmDeleteRegistro, setConfirmDeleteRegistro] = useState<RegistroDiario | null>(null);
   const [saving, setSaving] = useState(false);
   const [successMessage, setSuccessMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
@@ -327,6 +333,60 @@ export function CargaDiariaPage() {
     setSavingSoplado(false);
   }
 
+  function iniciarEdicionRegistro(registro: RegistroDiario) {
+    setEditingRegistroId(registro.id);
+    setEditPesoDraft(String(registro.peso_kg ?? 0));
+    setEditMaterialDraft(registro.material);
+    setErrorMessage('');
+  }
+
+  async function handleGuardarEdicionRegistro(registro: RegistroDiario) {
+    const nuevoPeso = parseWeight(editPesoDraft);
+    if (nuevoPeso === null || nuevoPeso <= 0) {
+      setErrorMessage('Ingresa un peso mayor que cero y con máximo dos decimales.');
+      return;
+    }
+    setSavingRegistroId(registro.id);
+    setErrorMessage('');
+    const { data, error } = await supabase
+      .from('registros_diarios')
+      .update({ peso_kg: nuevoPeso, material: editMaterialDraft || registro.material })
+      .eq('id', registro.id)
+      .select()
+      .single();
+
+    if (!error && data) {
+      const actualizado = data as RegistroDiario;
+      setRegistros((current) => current.map((item) => (item.id === actualizado.id ? actualizado : item)));
+      setEditingRegistroId(null);
+      setSuccessMessage('Registro actualizado correctamente.');
+      setTimeout(() => setSuccessMessage(''), 3000);
+    } else {
+      setErrorMessage(error?.message ? `No se pudo actualizar: ${error.message}` : 'No se pudo actualizar el registro.');
+    }
+    setSavingRegistroId('');
+  }
+
+  async function handleEliminarRegistro(registro: RegistroDiario) {
+    setSavingRegistroId(registro.id);
+    setErrorMessage('');
+    const { error } = await supabase
+      .from('registros_diarios')
+      .delete()
+      .eq('id', registro.id);
+
+    if (!error) {
+      setRegistros((current) => current.filter((item) => item.id !== registro.id));
+      if (editingRegistroId === registro.id) setEditingRegistroId(null);
+      setConfirmDeleteRegistro(null);
+      setSuccessMessage('Registro eliminado correctamente.');
+      setTimeout(() => setSuccessMessage(''), 3000);
+    } else {
+      setErrorMessage(error?.message ? `No se pudo eliminar: ${error.message}` : 'No se pudo eliminar el registro.');
+    }
+    setSavingRegistroId('');
+  }
+
   async function handleSignOut() {
     await signOut?.();
     navigate('/login');
@@ -361,6 +421,22 @@ export function CargaDiariaPage() {
       <main className="mx-auto w-full max-w-6xl space-y-6 px-4 py-6 sm:px-6 lg:px-8">
         {successMessage && <Toast type="success" message={successMessage} onClose={() => setSuccessMessage('')} />}
         {errorMessage && <Toast type="error" message={errorMessage} onClose={() => setErrorMessage('')} />}
+        <ConfirmDialog
+          open={Boolean(confirmDeleteRegistro)}
+          title="Eliminar registro"
+          description={
+            confirmDeleteRegistro
+              ? `¿Eliminar ${confirmDeleteRegistro.proceso} · ${materialDisplayNames[confirmDeleteRegistro.material] ?? confirmDeleteRegistro.material} (${formatWeight(confirmDeleteRegistro.peso_kg ?? 0)} kg)?`
+              : ''
+          }
+          confirmLabel="Eliminar"
+          variant="danger"
+          busy={Boolean(savingRegistroId)}
+          onCancel={() => !savingRegistroId && setConfirmDeleteRegistro(null)}
+          onConfirm={() => {
+            if (confirmDeleteRegistro) void handleEliminarRegistro(confirmDeleteRegistro);
+          }}
+        />
 
         {vista === 'menu' ? (
           <>
@@ -592,12 +668,97 @@ export function CargaDiariaPage() {
                 {registrosProduccion.length === 0 ? (
                   <div className="py-12 text-center"><Icon name="file" className="mx-auto h-8 w-8 text-slate-700" /><p className="mt-3 text-sm text-slate-500">Aún no hay registros</p></div>
                 ) : (
-                  registrosProduccion.map((registro) => (
-                    <div key={registro.id} className="flex items-center justify-between rounded-xl border border-transparent bg-slate-950/50 p-3 transition hover:border-slate-800">
-                      <div><p className="text-sm font-semibold text-slate-200">{registro.proceso}</p><p className="text-xs text-slate-500">{materialDisplayNames[registro.material]}</p></div>
-                      <p className="font-bold text-white">{formatWeight(registro.peso_kg ?? 0)} <span className="text-xs font-normal text-slate-500">kg</span></p>
-                    </div>
-                  ))
+                  registrosProduccion.map((registro) => {
+                    const isEditing = editingRegistroId === registro.id;
+                    const busy = savingRegistroId === registro.id;
+                    return (
+                      <div key={registro.id} className="rounded-xl border border-transparent bg-slate-950/50 p-3 transition hover:border-slate-800">
+                        {isEditing ? (
+                          <div className="space-y-2">
+                            <p className="text-xs font-semibold text-slate-300">{registro.proceso}</p>
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              <select
+                                value={editMaterialDraft}
+                                onChange={(event) => setEditMaterialDraft(event.target.value)}
+                                className="field py-1.5 text-sm"
+                                aria-label="Material"
+                              >
+                                {materialesDisponibles.map((item) => (
+                                  <option key={item.codigo} value={item.codigo}>
+                                    {item.nombre}
+                                  </option>
+                                ))}
+                                {!materialesDisponibles.some((item) => item.codigo === editMaterialDraft) && editMaterialDraft && (
+                                  <option value={editMaterialDraft}>
+                                    {materialDisplayNames[editMaterialDraft] ?? editMaterialDraft}
+                                  </option>
+                                )}
+                              </select>
+                              <div className="relative">
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={editPesoDraft}
+                                  onChange={(event) => setEditPesoDraft(event.target.value)}
+                                  className="field py-1.5 pr-9 text-sm"
+                                  aria-label="Peso en kilogramos"
+                                />
+                                <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-400">kg</span>
+                              </div>
+                            </div>
+                            <div className="flex justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setEditingRegistroId(null)}
+                                disabled={busy}
+                                className="btn-secondary btn-sm"
+                              >
+                                Cancelar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleGuardarEdicionRegistro(registro)}
+                                disabled={busy}
+                                className="btn-primary btn-sm"
+                              >
+                                {busy ? 'Guardando…' : 'Guardar'}
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex items-center justify-between gap-2">
+                            <div>
+                              <p className="text-sm font-semibold text-slate-200">{registro.proceso}</p>
+                              <p className="text-xs text-slate-500">{materialDisplayNames[registro.material] ?? registro.material}</p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <p className="font-bold text-white">
+                                {formatWeight(registro.peso_kg ?? 0)} <span className="text-xs font-normal text-slate-500">kg</span>
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => iniciarEdicionRegistro(registro)}
+                                disabled={Boolean(savingRegistroId)}
+                                className="rounded-lg border border-slate-700 bg-slate-800 px-2 py-1 text-xs font-medium text-slate-300 transition hover:border-slate-500 hover:text-white"
+                                title="Editar registro"
+                              >
+                                Editar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteRegistro(registro)}
+                                disabled={Boolean(savingRegistroId)}
+                                className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-xs font-medium text-rose-300 transition hover:border-rose-400/60 hover:bg-rose-500/20"
+                                title="Eliminar registro"
+                              >
+                                Eliminar
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
                 )}
               </div>
             </aside>
